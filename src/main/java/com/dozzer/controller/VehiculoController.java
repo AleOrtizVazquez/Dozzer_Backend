@@ -2,8 +2,10 @@ package com.dozzer.controller;
 
 import com.dozzer.service.impl.VehiculoService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -57,9 +59,73 @@ public class VehiculoController {
         return service.registrarRevision(id, qr, km, segundos, datos, bytes, foto != null ? foto.getContentType() : null);
     }
 
+    // ---- Préstamo al escanear el QR (cualquier persona con cuenta) ----
+    @PostMapping("/{id:\\d+}/tomar")
+    public Map<String, Object> tomar(@PathVariable Long id, @RequestBody Map<String, Object> d) { return service.tomar(id, d); }
+
+    @PostMapping("/{id:\\d+}/devolver")
+    public Map<String, Object> devolver(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> d) { return service.devolver(id, d); }
+
+    // ---- Papeles y fotos de la unidad (responsable o administrador) ----
+    @PostMapping(value = "/{id:\\d+}/documentos", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Map<String, Object> subirDocumento(@PathVariable Long id, @RequestParam String tipo,
+                                              @RequestParam(required = false) String vigencia,
+                                              @RequestParam MultipartFile archivo) throws IOException {
+        return service.subirDocumento(id, tipo, vigencia, archivo.getOriginalFilename(), archivo.getBytes(), archivo.getContentType());
+    }
+
+    @GetMapping("/documentos/{idDoc:\\d+}")
+    public ResponseEntity<byte[]> verDocumento(@PathVariable Long idDoc) {
+        Map<String, Object> d = service.leerDocumento(idDoc);
+        String nombre = String.valueOf(d.get("nombre") == null ? "documento" : d.get("nombre")).replaceAll("[^\\w.\\- ]", "_");
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(String.valueOf(d.get("content_type"))))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + nombre + "\"")
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .body((byte[]) d.get("contenido"));
+    }
+
+    @DeleteMapping("/documentos/{idDoc:\\d+}")
+    public Map<String, Object> borrarDocumento(@PathVariable Long idDoc) { return service.borrarDocumento(idDoc); }
+
+    @PostMapping(value = "/{id:\\d+}/fotos", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Map<String, Object> subirFoto(@PathVariable Long id, @RequestParam String posicion, @RequestParam MultipartFile foto) throws IOException {
+        return service.subirFotoUnidad(id, posicion, foto.getBytes(), foto.getContentType());
+    }
+
+    @DeleteMapping("/{id:\\d+}/fotos/{posicion}")
+    public Map<String, Object> borrarFoto(@PathVariable Long id, @PathVariable String posicion) { return service.borrarFotoUnidad(id, posicion); }
+
     // ---- Administrador de flota ----
     @GetMapping
     public List<Map<String, Object>> listar() { return service.listar(); }
+
+    @PostMapping("/{id:\\d+}/mantenimientos")
+    public Map<String, Object> mantenimiento(@PathVariable Long id, @RequestBody Map<String, Object> d) { return service.registrarMantenimiento(id, d); }
+
+    @PostMapping("/mantenimientos/importar")
+    public Map<String, Object> importarMantenimiento(@RequestBody Map<String, Object> cuerpo) {
+        Object filas = cuerpo == null ? null : cuerpo.get("filas");
+        if (!(filas instanceof List<?> l)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El archivo no trae mantenimientos");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> lista = l.stream().filter(Map.class::isInstance).map(x -> (Map<String, Object>) x).toList();
+        return service.importarMantenimiento(lista);
+    }
+
+    @DeleteMapping("/mantenimientos/{idMant:\\d+}")
+    public Map<String, Object> borrarMantenimiento(@PathVariable Long idMant) { return service.borrarMantenimiento(idMant); }
+
+    @PostMapping("/{id:\\d+}/prestar")
+    public Map<String, Object> prestar(@PathVariable Long id, @RequestBody Map<String, Object> d) {
+        Object p = d == null ? null : d.get("idPersona");
+        Long idPersona = p == null || String.valueOf(p).isBlank() ? null : Long.valueOf(String.valueOf(p));
+        return service.prestarAdmin(id, idPersona, d == null ? null : String.valueOf(d.get("hasta")), d == null || d.get("motivo") == null ? null : String.valueOf(d.get("motivo")));
+    }
+
+    @PostMapping("/asignaciones/{idAsig:\\d+}/decidir")
+    public Map<String, Object> decidir(@PathVariable Long idAsig, @RequestBody Map<String, Object> d) {
+        return service.decidirSolicitud(idAsig, d != null && Boolean.TRUE.equals(d.get("aceptar")));
+    }
 
     @GetMapping("/decisiones")
     public Map<String, Object> decisiones() { return service.decisiones(); }

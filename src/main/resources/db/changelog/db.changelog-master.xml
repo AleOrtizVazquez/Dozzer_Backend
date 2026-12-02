@@ -42,5 +42,6 @@
  <include file="db/changelog/changes/0035-verificados-por-etiqueta.xml"/>
  <include file="db/changelog/changes/0036-verificados-por-foto.xml"/>
  <include file="db/changelog/changes/0037-vehiculos.xml"/>
+ <include file="db/changelog/changes/0038-vehiculos-mantenimiento-documentos.xml"/>
 
 </databaseChangeLog>

@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+        http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.31.xsd">
+
+    <!-- CONTROL VEHICULAR (2): mantenimiento por tipo (como la hoja "Mantenimiento" del Formato Vehicular),
+         papeles digitalizados (PDF o foto), fotos de la unidad (lugares fijos, se reemplazan) y préstamos por QR. -->
+    <changeSet id="0038-vehiculos-mantenimiento-documentos" author="dozzer">
+
+        <!-- AFINACION, ELECTRICO, FRENOS, LLANTAS, HOJALATERIA, LIMPIEZA, SINIESTRO, OTRO -->
+        <createTable tableName="vehiculo_mantenimientos">
+            <column name="id_mantenimiento" type="BIGINT" autoIncrement="true"><constraints primaryKey="true" nullable="false"/></column>
+            <column name="id_vehiculo" type="BIGINT"><constraints nullable="false"/></column>
+            <column name="tipo" type="VARCHAR(20)"><constraints nullable="false"/></column>
+            <column name="fecha" type="DATE"/>
+            <column name="km" type="INT"/>
+            <column name="km_proximo" type="INT"/>
+            <column name="fecha_proxima" type="DATE"/>
+            <column name="costo" type="NUMERIC(12,2)"/>
+            <column name="detalle" type="VARCHAR(1500)"/>
+            <column name="quien" type="VARCHAR(180)"/>
+            <column name="fecha_registro" type="TIMESTAMP"><constraints nullable="false"/></column>
+        </createTable>
+        <createIndex tableName="vehiculo_mantenimientos" indexName="ix_veh_mant_vehiculo"><column name="id_vehiculo"/><column name="fecha"/></createIndex>
+
+        <!-- Papeles: TARJETA, LICENCIA, POLIZA, VERIFICACION, TENENCIA, OTRO. Se guardan en la base (son pocos y chicos):
+             uno por tipo y vehículo; al subir otro del mismo tipo se reemplaza. -->
+        <createTable tableName="vehiculo_documentos">
+            <column name="id_documento" type="BIGINT" autoIncrement="true"><constraints primaryKey="true" nullable="false"/></column>
+            <column name="id_vehiculo" type="BIGINT"><constraints nullable="false"/></column>
+            <column name="tipo" type="VARCHAR(20)"><constraints nullable="false"/></column>
+            <column name="nombre" type="VARCHAR(200)"/>
+            <column name="content_type" type="VARCHAR(60)"><constraints nullable="false"/></column>
+            <column name="tamano" type="INT"><constraints nullable="false"/></column>
+            <column name="contenido" type="BYTEA"><constraints nullable="false"/></column>
+            <column name="vigencia" type="DATE"/>
+            <column name="quien" type="VARCHAR(180)"/>
+            <column name="fecha" type="TIMESTAMP"><constraints nullable="false"/></column>
+        </createTable>
+        <createIndex tableName="vehiculo_documentos" indexName="ix_veh_doc_vehiculo"><column name="id_vehiculo"/><column name="tipo"/></createIndex>
+
+        <!-- Fotos de la unidad: 4 lugares fijos (frente, atras, izquierda, derecha). Subir otra reemplaza la anterior. -->
+        <createTable tableName="vehiculo_fotos">
+            <column name="id_vehiculo" type="BIGINT"><constraints nullable="false"/></column>
+            <column name="posicion" type="VARCHAR(20)"><constraints nullable="false"/></column>
+            <column name="foto_key" type="VARCHAR(300)"><constraints nullable="false"/></column>
+            <column name="quien" type="VARCHAR(180)"/>
+            <column name="fecha" type="TIMESTAMP"><constraints nullable="false"/></column>
+        </createTable>
+        <addPrimaryKey tableName="vehiculo_fotos" columnNames="id_vehiculo, posicion" constraintName="pk_vehiculo_fotos"/>
+
+        <!-- Préstamos / cambios de responsable al escanear el QR. ACTIVA, DEVUELTA, VENCIDA, PERMANENTE.
+             hasta = null: se queda con el vehículo (cambio de responsable). -->
+        <createTable tableName="vehiculo_asignaciones">
+            <column name="id_asignacion" type="BIGINT" autoIncrement="true"><constraints primaryKey="true" nullable="false"/></column>
+            <column name="id_vehiculo" type="BIGINT"><constraints nullable="false"/></column>
+            <column name="id_persona" type="BIGINT"/>
+            <column name="nombre" type="VARCHAR(180)"/>
+            <column name="id_persona_anterior" type="BIGINT"/>
+            <column name="nombre_anterior" type="VARCHAR(180)"/>
+            <column name="desde" type="TIMESTAMP"><constraints nullable="false"/></column>
+            <column name="hasta" type="TIMESTAMP"/>
+            <column name="motivo" type="VARCHAR(300)"/>
+            <column name="km_salida" type="INT"/>
+            <column name="km_regreso" type="INT"/>
+            <column name="devuelto" type="TIMESTAMP"/>
+            <column name="estado" type="VARCHAR(12)"><constraints nullable="false"/></column>
+            <column name="quien" type="VARCHAR(180)"/>
+        </createTable>
+        <createIndex tableName="vehiculo_asignaciones" indexName="ix_veh_asig_vehiculo"><column name="id_vehiculo"/><column name="estado"/></createIndex>
+    </changeSet>
+
+    <changeSet id="0038-vehiculos-mantenimiento-documentos-rls" author="dozzer" dbms="postgresql">
+        <sql splitStatements="false">
+            DO $$
+            DECLARE t TEXT;
+            BEGIN
+                FOREACH t IN ARRAY ARRAY['vehiculo_mantenimientos','vehiculo_documentos','vehiculo_fotos','vehiculo_asignaciones'] LOOP
+                    EXECUTE 'ALTER TABLE ' || t || ' ENABLE ROW LEVEL SECURITY';
+                    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                        EXECUTE 'REVOKE ALL ON ' || t || ' FROM anon';
+                    END IF;
+                    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                        EXECUTE 'REVOKE ALL ON ' || t || ' FROM authenticated';
+                    END IF;
+                END LOOP;
+            END $$;
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

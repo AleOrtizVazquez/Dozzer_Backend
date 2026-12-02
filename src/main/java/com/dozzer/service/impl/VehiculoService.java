@@ -119,9 +119,12 @@ public class VehiculoService {
             Map<String, Object> m = resumen(v, hoy, true);
             Integer n = jdbc.queryForObject("select count(*) from vehiculo_revisiones where id_vehiculo = ? and semana = ?", Integer.class, num(v.get("id_vehiculo")), sem);
             m.put("pit_semana", n != null && n > 0);
+            expediente(m, num(v.get("id_vehiculo")), v, false);
             lista.add(m);
         }
         r.put("vehiculos", lista);
+        r.put("prestados", p == null ? List.of() : jdbc.queryForList("select v.id_vehiculo, v.placas, v.marca, v.modelo, a.nombre, a.hasta from vehiculo_asignaciones a " +
+                "join vehiculos v on v.id_vehiculo = a.id_vehiculo and v.activo where a.estado = 'ACTIVA' and a.id_persona_anterior = ? order by v.placas", p));
         r.put("yo", p == null ? null : marcador(p, hoy));
         r.put("nombre", nombreDe(u));
         r.put("sin_persona", p == null);
@@ -189,6 +192,7 @@ public class VehiculoService {
         LocalDate hoy = LocalDate.now(MX);
         Map<String, Object> r = resumen(v, hoy, true);
         r.put("pendientes", jdbc.queryForList("select * from vehiculo_pendientes where id_vehiculo = ? and estado in ('ABIERTO','EN_TALLER') order by fecha_creacion desc", id));
+        expediente(r, id, v, admin);
         if (admin) {
             r.put("revisiones", ultimasRevisiones(id).stream().limit(12).map(this::revisionVista).toList());
             r.put("historial", jdbc.queryForList("select fecha, tipo, texto, quien from vehiculo_historial where id_vehiculo = ? order by fecha desc, id_evento desc limit 60", id));
@@ -302,6 +306,15 @@ public class VehiculoService {
         LocalDate sf = fecha(v.get("servicio_fecha"));
         Integer restanKm = km != null && skm != null ? skm + cadaKm - km : null;
         Long restanDias = sf != null ? ChronoUnit.DAYS.between(hoy, sf.plusMonths(cadaMeses)) : null;
+        // Si el taller (o el Formato Vehicular) dejó escrito cuándo y a qué km toca el siguiente, eso manda
+        List<Map<String, Object>> af = jdbc.queryForList("select km_proximo, fecha_proxima from vehiculo_mantenimientos where id_vehiculo = ? and tipo = 'AFINACION' " +
+                "order by fecha desc nulls last, id_mantenimiento desc limit 1", num(v.get("id_vehiculo")));
+        if (!af.isEmpty()) {
+            LocalDate fp = fecha(af.get(0).get("fecha_proxima"));
+            Integer kp = entero(af.get(0).get("km_proximo"));
+            if (fp != null) restanDias = ChronoUnit.DAYS.between(hoy, fp);
+            if (kp != null && km != null) restanKm = kp - km;
+        }
         Integer porSemana = kmPorSemana(num(v.get("id_vehiculo")));
         r.put("restan_km", restanKm);
         r.put("restan_dias", restanDias);
@@ -426,6 +439,7 @@ public class VehiculoService {
                 "id_persona_responsable=?, responsable_nombre=?, poliza_numero=?, aseguradora=?, poliza_inicio=?, poliza_vigencia=?, tenencia_anio=?, holograma=?, verifica_sem1=?, verifica_sem2=?, " +
                 "proxima_verificacion=?, servicio_cada_km=?, servicio_cada_meses=?, notas=?, fecha_actualizacion=? where id_vehiculo=?", args.toArray());
         if (!Objects.equals(num(antes.get("id_persona_responsable")), idPersona) || !Objects.equals(antes.get("responsable_nombre"), respNombre)) {
+            cerrarAsignaciones(id);
             evento(id, "RESPONSABLE", "Nuevo responsable: " + (respNombre == null ? "nadie" : respNombre), quien);
         }
         evento(id, "EDICION", "Se actualizaron los datos generales", quien);
@@ -449,6 +463,7 @@ public class VehiculoService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "La persona no existe"));
         jdbc.update("update vehiculos set id_persona_responsable = ?, responsable_nombre = coalesce(?, responsable_nombre), fecha_actualizacion = ? where id_vehiculo = ?",
                 idPersona, nombre, ahora(), id);
+        cerrarAsignaciones(id);
         evento(id, "RESPONSABLE", "Nuevo responsable: " + (nombre == null ? "nadie" : nombre), nombreDe(usuarioActual()));
         return ficha(id);
     }
@@ -710,6 +725,27 @@ public class VehiculoService {
                         accion("taller", "Mandar al taller", true), accion("descartar", "No es nada", false)));
             }
         }
+        // Alguien escaneó el QR y dice que ahora trae el vehículo
+        for (Map<String, Object> s : jdbc.queryForList("select id_asignacion, id_vehiculo, nombre, motivo, desde from vehiculo_asignaciones where estado = 'SOLICITADA' order by desde")) {
+            Map<String, Object> v = porId.get(num(s.get("id_vehiculo")));
+            if (v == null) continue;
+            Map<String, Object> t = tarjeta("solicitud", "azul", v, s.get("nombre") + " dice que ahora trae este vehículo",
+                    (s.get("motivo") != null ? s.get("motivo") + " · " : "") + "Responsable actual: " + Objects.toString(v.get("responsable_nombre"), "nadie"), null,
+                    accion("asig_si", "Sí, ahora es suyo", true), accion("asig_no", "No", false));
+            t.put("idAsignacion", s.get("id_asignacion"));
+            tarjetas.add(t);
+        }
+        // Licencias y papeles con vigencia vencida o por vencer
+        for (Map<String, Object> d : jdbc.queryForList("select id_vehiculo, tipo, vigencia from vehiculo_documentos where vigencia is not null and vigencia <= ?",
+                java.sql.Date.valueOf(hoy.plusDays(15)))) {
+            Map<String, Object> v = porId.get(num(d.get("id_vehiculo")));
+            LocalDate vig = fecha(d.get("vigencia"));
+            if (v == null || vig == null || pospuestos.contains(num(d.get("id_vehiculo")) + "|doc")) continue;
+            long dd = ChronoUnit.DAYS.between(hoy, vig);
+            String n = nombreDoc(String.valueOf(d.get("tipo")));
+            tarjetas.add(tarjeta("doc", dd < 0 ? "rojo" : "ambar", v, (n.substring(0, 1).toUpperCase() + n.substring(1)) + (dd < 0 ? " vencida hace " + dias(-dd) : dd == 0 ? " vence hoy" : " vence en " + dias(dd)),
+                    "Sube la nueva en la ficha del vehículo.", null, accion("abrir", "Abrir ficha", true), accion("posponer", "Después", false)));
+        }
         // Reportes sospechosos
         for (Map<String, Object> x : jdbc.queryForList("select r.id_revision, r.id_vehiculo, r.sospecha, r.fecha, r.quien, r.km, r.foto_key from vehiculo_revisiones r where r.calificacion = 'REVISAR' order by r.fecha")) {
             Map<String, Object> v = porId.get(num(x.get("id_vehiculo")));
@@ -823,6 +859,7 @@ public class VehiculoService {
         jdbc.update("update vehiculos set servicio_km = ?, servicio_fecha = ?, km_actual = greatest(coalesce(km_actual, 0), coalesce(?, 0)), fecha_actualizacion = ? where id_vehiculo = ?",
                 km, java.sql.Date.valueOf(LocalDate.now(MX)), km, ahora(), id);
         quitarPospuesto(id, "servicio");
+        mantDesdeTrabajos(id, trabajos != null ? trabajos : "Servicio", km, "Servicio", nombreDe(usuarioActual()));
         evento(id, "SERVICIO", "Servicio hecho" + (km != null ? " a los " + fmt(km) + " km" : "") + (trabajos != null ? ": " + trabajos : ""), nombreDe(usuarioActual()));
         return Map.of("success", true);
     }
@@ -861,6 +898,7 @@ public class VehiculoService {
         jdbc.update("update vehiculo_pendientes set estado = ?, trabajos = ?, fecha_actualizacion = ?, atendio = ? where id_pendiente = ?", estado, trabajos, ahora(), quien, idPendiente);
         if ("RESUELTO".equals(estado)) {
             evento(id, "TALLER", "Quedó: " + p.get("titulo") + (trabajos != null ? " (" + trabajos + ")" : ""), quien);
+            mantDesdeTrabajos(id, trabajos, entero(vehiculo(id).get("km_actual")), String.valueOf(p.get("titulo")), quien);
             if (trabajos != null && (trabajos.contains("Servicio") || trabajos.contains("Aceite"))) {
                 jdbc.update("update vehiculos set servicio_km = km_actual, servicio_fecha = ? where id_vehiculo = ?", java.sql.Date.valueOf(LocalDate.now(MX)), id);
             }
@@ -893,7 +931,7 @@ public class VehiculoService {
         soloAdmin();
         vehiculo(id);
         String clave = txt(d == null ? null : d.get("clave"));
-        if (clave == null || !Set.of("poliza", "verificacion", "tenencia", "servicio", "fuga", "reporte").contains(clave)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Aviso no válido");
+        if (clave == null || !Set.of("poliza", "verificacion", "tenencia", "servicio", "fuga", "reporte", "doc").contains(clave)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Aviso no válido");
         int diasN = Math.max(1, Math.min(60, Optional.ofNullable(entero(d.get("dias"))).orElse(7)));
         jdbc.update("delete from vehiculo_pospuestos where id_vehiculo = ? and clave = ?", id, clave);
         jdbc.update("insert into vehiculo_pospuestos (id_vehiculo, clave, hasta) values (?,?,?)", id, clave, java.sql.Date.valueOf(LocalDate.now(MX).plusDays(diasN)));
@@ -1009,8 +1047,15 @@ public class VehiculoService {
         List<Map<String, Object>> l = jdbc.queryForList("select id_vehiculo, marca, modelo, placas, color, id_persona_responsable, responsable_nombre from vehiculos where activo and upper(codigo_qr) = ?", c);
         if (l.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Ese QR no es de ningún vehículo de DOZZER");
         Map<String, Object> m = new LinkedHashMap<>(l.get(0));
-        m.put("es_mio", Objects.equals(num(m.get("id_persona_responsable")), idPersona(usuarioActual())));
+        Long yo = idPersona(usuarioActual());
+        m.put("es_mio", Objects.equals(num(m.get("id_persona_responsable")), yo));
         m.put("qr", c);
+        m.put("tengo_persona", yo != null);
+        Map<String, Object> activa = asignacionActiva(num(m.get("id_vehiculo")));
+        m.put("asignacion", activa);
+        m.put("es_titular", yo != null && activa != null && yo.equals(num(activa.get("id_persona_anterior"))));
+        m.put("solicitado", yo != null && nz(jdbc.queryForObject("select count(*) from vehiculo_asignaciones where id_vehiculo = ? and id_persona = ? and estado = 'SOLICITADA'",
+                Integer.class, num(m.get("id_vehiculo")), yo)) > 0);
         return m;
     }
 
@@ -1315,6 +1360,457 @@ public class VehiculoService {
         // Si nadie administra la flota, avisa a los administradores generales
         if (flota.isEmpty()) flota = new HashSet<>(jdbc.queryForList("select distinct ur.id_usuario from usuario_roles ur join roles r on r.id = ur.id_rol join usuarios u on u.id_usuario = ur.id_usuario where r.nombre = 'ADMIN' and u.activo", Long.class));
         if (!flota.isEmpty()) push.enviarDespues(flota, titulo, cuerpo, "/?ir=flota", etiqueta);
+    }
+
+    // ===================== Expediente: mantenimiento, papeles, fotos y préstamos =====================
+
+    static final List<String> TIPOS_MANT = List.of("AFINACION", "ELECTRICO", "FRENOS", "LLANTAS", "HOJALATERIA", "LIMPIEZA", "SINIESTRO", "OTRO");
+    static final Map<String, String> NOMBRES_MANT = Map.of("AFINACION", "Afinación / servicio", "ELECTRICO", "Servicio eléctrico", "FRENOS", "Suspensión y frenos",
+            "LLANTAS", "Llantas", "HOJALATERIA", "Hojalatería y pintura", "LIMPIEZA", "Limpieza", "SINIESTRO", "Siniestro", "OTRO", "Otro");
+    static final List<String> TIPOS_DOC = List.of("TARJETA", "LICENCIA", "POLIZA", "VERIFICACION", "TENENCIA", "OTRO");
+    static final List<String> POSICIONES_FOTO = List.of("frente", "atras", "izquierda", "derecha");
+    private static final int MAX_DOC = 3 * 1024 * 1024;
+
+    // El responsable (o quien lo trae prestado) y el administrador de flota pueden ver el expediente
+    private Map<String, Object> vehiculoVisible(Long id) {
+        Map<String, Object> v = vehiculo(id);
+        if (!esAdminFlota() && !Objects.equals(num(v.get("id_persona_responsable")), idPersona(usuarioActual())))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Este vehículo no está a tu cargo");
+        return v;
+    }
+
+    // Lo que se agrega a la ficha y a "Mi vehículo"
+    private void expediente(Map<String, Object> r, Long id, Map<String, Object> v, boolean admin) {
+        LocalDate hoy = LocalDate.now(MX);
+        List<Map<String, Object>> mant = jdbc.queryForList("select id_mantenimiento, tipo, fecha, km, km_proximo, fecha_proxima, costo, detalle, quien, fecha_registro " +
+                "from vehiculo_mantenimientos where id_vehiculo = ? order by fecha desc nulls last, id_mantenimiento desc limit 80", id);
+        r.put("mantenimientos", mant);
+        // Resumen por tipo: lo último que se hizo de cada cosa
+        List<Map<String, Object>> porTipo = new ArrayList<>();
+        for (String t : TIPOS_MANT) {
+            Map<String, Object> ult = mant.stream().filter(m -> t.equals(m.get("tipo"))).findFirst().orElse(null);
+            if (ult == null && ("SINIESTRO".equals(t) || "OTRO".equals(t))) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("tipo", t);
+            m.put("nombre", NOMBRES_MANT.get(t));
+            m.put("fecha", ult == null ? null : ult.get("fecha"));
+            m.put("detalle", ult == null ? null : ult.get("detalle"));
+            m.put("veces", mant.stream().filter(x -> t.equals(x.get("tipo"))).count());
+            porTipo.add(m);
+        }
+        r.put("mant_resumen", porTipo);
+        r.put("mant_proximo", proximoServicio(v, hoy));
+        List<Map<String, Object>> docs = jdbc.queryForList("select id_documento, tipo, nombre, content_type, tamano, vigencia, quien, fecha from vehiculo_documentos " +
+                "where id_vehiculo = ? order by tipo, fecha desc", id);
+        for (Map<String, Object> d : docs) {
+            LocalDate vig = fecha(d.get("vigencia"));
+            d.put("estado", vig == null ? null : vig.isBefore(hoy) ? "rojo" : ChronoUnit.DAYS.between(hoy, vig) <= 30 ? "ambar" : "verde");
+        }
+        r.put("documentos", docs);
+        List<Map<String, Object>> fotos = new ArrayList<>();
+        for (Map<String, Object> f : jdbc.queryForList("select posicion, foto_key, fecha from vehiculo_fotos where id_vehiculo = ?", id)) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            String k = String.valueOf(f.get("foto_key"));
+            m.put("posicion", f.get("posicion"));
+            m.put("mini", fotoStorage.urlMini(k));
+            m.put("url", fotoStorage.urlGrande(k));
+            m.put("fecha", f.get("fecha"));
+            fotos.add(m);
+        }
+        r.put("fotos", fotos);
+        r.put("asignacion", asignacionActiva(id));
+        if (admin) r.put("solicitud", jdbc.queryForList("select id_asignacion, nombre, motivo, desde from vehiculo_asignaciones where id_vehiculo = ? and estado = 'SOLICITADA' order by desde desc limit 1", id)
+                .stream().findFirst().orElse(null));
+        if (admin) r.put("asignaciones", jdbc.queryForList("select nombre, nombre_anterior, desde, hasta, devuelto, estado, motivo, km_salida, km_regreso from vehiculo_asignaciones " +
+                "where id_vehiculo = ? and estado <> 'SOLICITADA' order by desde desc limit 15", id));
+    }
+
+    // Próximo servicio según la última afinación registrada (fecha y km que dio el taller o el Excel)
+    private Map<String, Object> proximoServicio(Map<String, Object> v, LocalDate hoy) {
+        List<Map<String, Object>> l = jdbc.queryForList("select fecha, km, km_proximo, fecha_proxima from vehiculo_mantenimientos where id_vehiculo = ? and tipo = 'AFINACION' " +
+                "order by fecha desc nulls last, id_mantenimiento desc limit 1", num(v.get("id_vehiculo")));
+        if (l.isEmpty()) return null;
+        Map<String, Object> a = l.get(0), r = new LinkedHashMap<>();
+        LocalDate fp = fecha(a.get("fecha_proxima"));
+        Integer kp = entero(a.get("km_proximo")), km = entero(v.get("km_actual"));
+        r.put("ultimo_fecha", a.get("fecha"));
+        r.put("ultimo_km", a.get("km"));
+        r.put("fecha_proxima", fp);
+        r.put("km_proximo", kp);
+        Long dias = fp == null ? null : ChronoUnit.DAYS.between(hoy, fp);
+        Integer faltan = kp != null && km != null ? kp - km : null;
+        r.put("dias", dias);
+        r.put("faltan_km", faltan);
+        boolean vencido = (dias != null && dias < 0) || (faltan != null && faltan <= 0);
+        boolean pronto = (dias != null && dias <= 30) || (faltan != null && faltan <= 1000);
+        r.put("estado", vencido ? "rojo" : pronto ? "ambar" : (dias == null && faltan == null) ? "gris" : "verde");
+        return r;
+    }
+
+    public Map<String, Object> registrarMantenimiento(Long id, Map<String, Object> d) {
+        soloAdmin();
+        Map<String, Object> v = vehiculo(id);
+        String tipo = txt(d == null ? null : d.get("tipo"));
+        if (tipo == null || !TIPOS_MANT.contains(tipo)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige qué se le hizo");
+        java.sql.Date f = sqlFecha(d.get("fecha"));
+        if (f == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige la fecha");
+        if (f.toLocalDate().isAfter(LocalDate.now(MX))) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "La fecha no puede ser futura");
+        Integer km = entero(d.get("km")), kmProx = entero(d.get("km_proximo"));
+        if (km != null && (km < 0 || km > 3_000_000)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Kilometraje no válido");
+        if (km != null && kmProx != null && kmProx <= km) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El km del próximo servicio debe ser mayor");
+        java.sql.Date prox = sqlFecha(d.get("fecha_proxima"));
+        java.math.BigDecimal costo = null;
+        try { String c = txt(d.get("costo")); if (c != null) costo = new java.math.BigDecimal(c.replaceAll("[^0-9.]", "")); } catch (Exception e) { costo = null; }
+        String detalle = corto(txt(d.get("detalle")), 1500);
+        String quien = nombreDe(usuarioActual());
+        insertarMant(id, tipo, f, km, kmProx, prox, costo, detalle, quien);
+        if ("AFINACION".equals(tipo) && km != null) {
+            jdbc.update("update vehiculos set servicio_km = ?, servicio_fecha = ?, km_actual = greatest(coalesce(km_actual, 0), ?), fecha_actualizacion = ? where id_vehiculo = ?",
+                    km, f, km, ahora(), id);
+            quitarPospuesto(id, "servicio");
+        } else if (km != null) {
+            jdbc.update("update vehiculos set km_actual = greatest(coalesce(km_actual, 0), ?) where id_vehiculo = ?", km, id);
+        }
+        evento(id, "MANTENIMIENTO", NOMBRES_MANT.get(tipo) + " (" + texto(f.toLocalDate()) + ")" + (detalle != null ? ": " + detalle : ""), quien);
+        return ficha(id);
+    }
+
+    private void insertarMant(Long id, String tipo, java.sql.Date f, Integer km, Integer kmProx, java.sql.Date prox, java.math.BigDecimal costo, String detalle, String quien) {
+        jdbc.update("insert into vehiculo_mantenimientos (id_vehiculo, tipo, fecha, km, km_proximo, fecha_proxima, costo, detalle, quien, fecha_registro) values (?,?,?,?,?,?,?,?,?,?)",
+                id, tipo, f, km, kmProx, prox, costo, detalle, corto(quien, 180), ahora());
+    }
+
+    // Hoja "Mantenimiento" del Formato Vehicular (la lee la app y manda las filas). Se liga por placas
+    // y no repite lo que ya estaba (mismo vehículo, tipo, fecha y texto), así que se puede subir varias veces.
+    public Map<String, Object> importarMantenimiento(List<Map<String, Object>> filas) {
+        soloAdmin();
+        if (filas == null || filas.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El archivo no trae mantenimientos");
+        if (filas.size() > 3000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Demasiadas filas");
+        String quien = "Formato Vehicular (Excel) · " + nombreDe(usuarioActual());
+        Map<String, Long> porPlaca = new HashMap<>();
+        for (Map<String, Object> v : jdbc.queryForList("select id_vehiculo, placas from vehiculos where activo"))
+            porPlaca.put(String.valueOf(v.get("placas")).toUpperCase().replaceAll("[^A-Z0-9]", ""), num(v.get("id_vehiculo")));
+        int nuevos = 0, repetidos = 0;
+        Set<String> sinVehiculo = new TreeSet<>();
+        Map<Long, Integer> porVehiculo = new HashMap<>();
+        for (Map<String, Object> f : filas) {
+            String pl = Objects.toString(txt(f.get("placas")), "").toUpperCase().replaceAll("[^A-Z0-9]", "");
+            Long id = porPlaca.get(pl);
+            if (id == null) { if (!pl.isEmpty()) sinVehiculo.add(Objects.toString(txt(f.get("placas")), pl)); continue; }
+            String tipo = txt(f.get("tipo"));
+            if (tipo == null || !TIPOS_MANT.contains(tipo)) continue;
+            java.sql.Date fecha = sqlFecha(f.get("fecha"));
+            String detalle = corto(txt(f.get("detalle")), 1500);
+            if (fecha == null && detalle == null) continue;
+            Integer ya = jdbc.queryForObject("select count(*) from vehiculo_mantenimientos where id_vehiculo = ? and tipo = ? and fecha is not distinct from ? and coalesce(detalle, '') = coalesce(?, '')",
+                    Integer.class, id, tipo, fecha, detalle);
+            if (ya != null && ya > 0) { repetidos++; continue; }
+            Integer km = entero(f.get("km")), kmProx = entero(f.get("km_proximo"));
+            java.math.BigDecimal costo = null;
+            try { Object c = f.get("costo"); if (c != null && !String.valueOf(c).isBlank()) costo = new java.math.BigDecimal(String.valueOf(c)); } catch (Exception e) { costo = null; }
+            insertarMant(id, tipo, fecha, km, kmProx, "AFINACION".equals(tipo) ? sqlFecha(f.get("fecha_proxima")) : null, costo, detalle, quien);
+            // El último servicio sirve para calcular el siguiente (solo si es más reciente que lo que ya se sabía)
+            if ("AFINACION".equals(tipo) && km != null) {
+                Integer cada = kmProx != null && kmProx > km && kmProx - km >= 1000 && kmProx - km <= 50000 ? kmProx - km : null;
+                jdbc.update("update vehiculos set servicio_km = ?, servicio_fecha = coalesce(?, servicio_fecha), servicio_cada_km = coalesce(?, servicio_cada_km), fecha_actualizacion = ? " +
+                        "where id_vehiculo = ? and (servicio_km is null or servicio_km <= ?)", km, fecha, cada, ahora(), id, km);
+            }
+            porVehiculo.merge(id, 1, Integer::sum);
+            nuevos++;
+        }
+        porVehiculo.forEach((id, n) -> evento(id, "MANTENIMIENTO", "Se cargaron " + n + (n == 1 ? " registro" : " registros") + " del Formato Vehicular", quien));
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("nuevos", nuevos);
+        r.put("repetidos", repetidos);
+        r.put("vehiculos", porVehiculo.size());
+        r.put("sinVehiculo", new ArrayList<>(sinVehiculo));
+        return r;
+    }
+
+    // Lo que el taller hizo (botones "¿Qué se le hizo?") también queda en el mantenimiento
+    private void mantDesdeTrabajos(Long id, String trabajos, Integer km, String titulo, String quien) {
+        if (trabajos == null) return;
+        Map<String, Object> v = vehiculo(id);
+        java.sql.Date hoy = java.sql.Date.valueOf(LocalDate.now(MX));
+        Set<String> tipos = new LinkedHashSet<>();
+        for (String t : trabajos.split(",\\s*")) {
+            switch (t) {
+                case "Servicio", "Aceite", "Afinación" -> tipos.add("AFINACION");
+                case "Frenos", "Suspensión" -> tipos.add("FRENOS");
+                case "Llantas" -> tipos.add("LLANTAS");
+                case "Luces", "Batería" -> tipos.add("ELECTRICO");
+                case "Carrocería" -> tipos.add("HOJALATERIA");
+                default -> tipos.add("OTRO");
+            }
+        }
+        for (String tipo : tipos) {
+            Integer kmProx = null; java.sql.Date prox = null;
+            if ("AFINACION".equals(tipo)) {
+                int cadaKm = Optional.ofNullable(entero(v.get("servicio_cada_km"))).orElse(10000);
+                int cadaMeses = Optional.ofNullable(entero(v.get("servicio_cada_meses"))).orElse(6);
+                kmProx = km == null ? null : km + cadaKm;
+                prox = java.sql.Date.valueOf(LocalDate.now(MX).plusMonths(cadaMeses));
+            }
+            insertarMant(id, tipo, hoy, km, kmProx, prox, null, corto((titulo != null ? titulo + ": " : "") + trabajos, 1500), quien);
+        }
+    }
+
+    public Map<String, Object> borrarMantenimiento(Long idMant) {
+        soloAdmin();
+        List<Map<String, Object>> l = jdbc.queryForList("select id_vehiculo, tipo, fecha from vehiculo_mantenimientos where id_mantenimiento = ?", idMant);
+        if (l.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Ese registro ya no existe");
+        jdbc.update("delete from vehiculo_mantenimientos where id_mantenimiento = ?", idMant);
+        Long id = num(l.get(0).get("id_vehiculo"));
+        evento(id, "MANTENIMIENTO", "Se borró un registro de " + NOMBRES_MANT.getOrDefault(String.valueOf(l.get(0).get("tipo")), "mantenimiento")
+                + (fecha(l.get(0).get("fecha")) != null ? " del " + texto(fecha(l.get(0).get("fecha"))) : ""), nombreDe(usuarioActual()));
+        return ficha(id);
+    }
+
+    // ---- Papeles (PDF o foto). Uno por tipo: el nuevo reemplaza al anterior. ----
+
+    public Map<String, Object> subirDocumento(Long id, String tipo, String vigencia, String nombre, byte[] datos, String contentType) {
+        vehiculoVisible(id);
+        if (tipo == null || !TIPOS_DOC.contains(tipo)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tipo de papel no válido");
+        if (datos == null || datos.length == 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige el archivo");
+        if (datos.length > MAX_DOC) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El archivo pesa más de 3 MB. Escanéalo en menor calidad o súbelo como foto.");
+        String tipoReal = tipoArchivo(datos);
+        if (tipoReal == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Solo se aceptan PDF o fotos (JPG, PNG)");
+        // El responsable solo puede subir; reemplazar lo que ya está lo decide el administrador, salvo su licencia
+        boolean admin = esAdminFlota();
+        if (!admin && !"LICENCIA".equals(tipo)) {
+            Integer ya = jdbc.queryForObject("select count(*) from vehiculo_documentos where id_vehiculo = ? and tipo = ?", Integer.class, id, tipo);
+            if (ya != null && ya > 0) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Ese papel ya está cargado. Si cambió, avisa al administrador de la flota.");
+        }
+        String quien = nombreDe(usuarioActual());
+        if (!"OTRO".equals(tipo)) jdbc.update("delete from vehiculo_documentos where id_vehiculo = ? and tipo = ?", id, tipo);
+        else {
+            Integer otros = jdbc.queryForObject("select count(*) from vehiculo_documentos where id_vehiculo = ? and tipo = 'OTRO'", Integer.class, id);
+            if (otros != null && otros >= 3) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Ya hay 3 papeles en \"Otro\". Borra uno para subir más.");
+        }
+        jdbc.update("insert into vehiculo_documentos (id_vehiculo, tipo, nombre, content_type, tamano, contenido, vigencia, quien, fecha) values (?,?,?,?,?,?,?,?,?)",
+                id, tipo, corto(nombre, 200), tipoReal, datos.length, datos, sqlFecha(vigencia), corto(quien, 180), ahora());
+        evento(id, "DOCUMENTO", "Se cargó: " + nombreDoc(tipo), quien);
+        return Map.of("success", true);
+    }
+
+    private static String nombreDoc(String tipo) {
+        return switch (tipo) {
+            case "TARJETA" -> "tarjeta de circulación";
+            case "LICENCIA" -> "licencia de manejo";
+            case "POLIZA" -> "póliza de seguro";
+            case "VERIFICACION" -> "constancia de verificación";
+            case "TENENCIA" -> "comprobante de tenencia";
+            default -> "otro papel";
+        };
+    }
+
+    // Se revisa el contenido real, no la extensión que diga el archivo
+    private static String tipoArchivo(byte[] b) {
+        if (b.length > 4 && b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F') return "application/pdf";
+        if (b.length > 3 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF) return "image/jpeg";
+        if (b.length > 8 && (b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return "image/png";
+        return null;
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> leerDocumento(Long idDoc) {
+        List<Map<String, Object>> l = jdbc.queryForList("select id_vehiculo, tipo, nombre, content_type, contenido from vehiculo_documentos where id_documento = ?", idDoc);
+        if (l.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "El papel ya no existe");
+        vehiculoVisible(num(l.get(0).get("id_vehiculo")));
+        return l.get(0);
+    }
+
+    public Map<String, Object> borrarDocumento(Long idDoc) {
+        soloAdmin();
+        List<Map<String, Object>> l = jdbc.queryForList("select id_vehiculo, tipo from vehiculo_documentos where id_documento = ?", idDoc);
+        if (l.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "El papel ya no existe");
+        jdbc.update("delete from vehiculo_documentos where id_documento = ?", idDoc);
+        evento(num(l.get(0).get("id_vehiculo")), "DOCUMENTO", "Se borró: " + nombreDoc(String.valueOf(l.get(0).get("tipo"))), nombreDe(usuarioActual()));
+        return Map.of("success", true);
+    }
+
+    // ---- Fotos de la unidad: 4 lugares fijos; la nueva reemplaza (y borra) a la anterior ----
+
+    public Map<String, Object> subirFotoUnidad(Long id, String posicion, byte[] foto, String tipo) {
+        vehiculoVisible(id);
+        if (posicion == null || !POSICIONES_FOTO.contains(posicion)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Lado del vehículo no válido");
+        if (foto == null || foto.length == 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Toma la foto");
+        if (foto.length > 2 * 1024 * 1024) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "La foto es demasiado grande");
+        String nueva = fotoStorage.guardar("vehiculos/unidad/" + id + "-" + posicion + "-" + UUID.randomUUID().toString().substring(0, 8), foto,
+                tipo != null && tipo.startsWith("image/") ? tipo : "image/jpeg");
+        List<String> vieja = jdbc.queryForList("select foto_key from vehiculo_fotos where id_vehiculo = ? and posicion = ?", String.class, id, posicion);
+        jdbc.update("delete from vehiculo_fotos where id_vehiculo = ? and posicion = ?", id, posicion);
+        jdbc.update("insert into vehiculo_fotos (id_vehiculo, posicion, foto_key, quien, fecha) values (?,?,?,?,?)", id, posicion, nueva, corto(nombreDe(usuarioActual()), 180), ahora());
+        vieja.forEach(fotoStorage::borrar);
+        return Map.of("success", true, "mini", Objects.toString(fotoStorage.urlMini(nueva), ""), "url", Objects.toString(fotoStorage.urlGrande(nueva), ""));
+    }
+
+    public Map<String, Object> borrarFotoUnidad(Long id, String posicion) {
+        soloAdmin();
+        vehiculo(id);
+        List<String> vieja = jdbc.queryForList("select foto_key from vehiculo_fotos where id_vehiculo = ? and posicion = ?", String.class, id, posicion);
+        jdbc.update("delete from vehiculo_fotos where id_vehiculo = ? and posicion = ?", id, posicion);
+        vieja.forEach(fotoStorage::borrar);
+        return Map.of("success", true);
+    }
+
+    // ---- Préstamos y cambios de responsable al escanear el QR ----
+
+    private Map<String, Object> asignacionActiva(Long id) {
+        return jdbc.queryForList("select id_asignacion, id_persona, nombre, id_persona_anterior, nombre_anterior, desde, hasta, motivo, km_salida from vehiculo_asignaciones " +
+                "where id_vehiculo = ? and estado = 'ACTIVA' order by desde desc limit 1", id).stream().findFirst().orElse(null);
+    }
+
+    // Quien escaneó el QR se lleva la unidad: HOY (hasta las 23:59), DIAS (hasta una fecha) o PERMANENTE (lo confirma el administrador)
+    public Map<String, Object> tomar(Long id, Map<String, Object> d) {
+        Map<String, Object> v = vehiculo(id);
+        Usuario u = usuarioActual();
+        Long yo = idPersona(u);
+        if (yo == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tu cuenta no está ligada a tu nombre. Entra a \"Mi vehículo\" y elige quién eres.");
+        String qr = txt(d == null ? null : d.get("qr"));
+        if (!esAdminFlota() && (qr == null || !qr.equalsIgnoreCase(String.valueOf(v.get("codigo_qr")))))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Escanea el QR del vehículo");
+        if (Objects.equals(num(v.get("id_persona_responsable")), yo)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Este vehículo ya está a tu cargo");
+        // El titular escanea su propio vehículo mientras alguien lo trae prestado: lo recupera
+        Map<String, Object> activa = asignacionActiva(id);
+        if (activa != null && Objects.equals(num(activa.get("id_persona_anterior")), yo)) {
+            terminarPrestamo(id, v, activa, null, "DEVUELTA", nombreDe(u));
+            return Map.of("success", true, "recuperado", true);
+        }
+        String duracion = Optional.ofNullable(txt(d.get("duracion"))).orElse("HOY");
+        String motivo = corto(txt(d.get("motivo")), 300);
+        String nombre = nombreDe(u), placas = String.valueOf(v.get("placas"));
+        if ("PERMANENTE".equals(duracion)) {
+            jdbc.update("update vehiculo_asignaciones set estado = 'RECHAZADA' where id_vehiculo = ? and id_persona = ? and estado = 'SOLICITADA'", id, yo);
+            jdbc.update("insert into vehiculo_asignaciones (id_vehiculo, id_persona, nombre, id_persona_anterior, nombre_anterior, desde, motivo, estado, quien) values (?,?,?,?,?,?,?,?,?)",
+                    id, yo, corto(nombre, 180), num(v.get("id_persona_responsable")), v.get("responsable_nombre"), ahora(), motivo, "SOLICITADA", corto(nombre, 180));
+            evento(id, "RESPONSABLE", nombre + " pidió quedarse con el vehículo" + (motivo != null ? " (" + motivo + ")" : ""), nombre);
+            avisarAdmins("🔑 " + placas + ": cambio de responsable", nombre + " dice que ahora trae este vehículo. Toca para confirmar.", "asig-" + id);
+            return Map.of("success", true, "solicitud", true);
+        }
+        LocalDateTime hasta;
+        LocalDate hoy = LocalDate.now(MX);
+        if ("DIAS".equals(duracion)) {
+            LocalDate f = fecha(txt(d.get("hasta")));
+            if (f == null || f.isBefore(hoy)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige hasta qué día lo traes");
+            if (f.isAfter(hoy.plusDays(30))) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Un préstamo es de máximo 30 días. Si te lo asignaron, elige \"Me lo asignaron\".");
+            hasta = f.atTime(23, 59, 59);
+        } else hasta = hoy.atTime(23, 59, 59);
+        prestar(id, v, yo, nombre, hasta, motivo, nombre);
+        avisarAdmins("🔑 " + placas + " lo trae " + primerNombre(nombre), "Hasta " + textoHasta(hasta) + (motivo != null ? " · " + motivo : ""), "asig-" + id);
+        return Map.of("success", true, "hasta", Timestamp.valueOf(hasta));
+    }
+
+    private void prestar(Long id, Map<String, Object> v, Long persona, String nombre, LocalDateTime hasta, String motivo, String quien) {
+        // Si ya estaba prestado, el titular sigue siendo el original (al terminar regresa a él)
+        Map<String, Object> previa = asignacionActiva(id);
+        Long titular = previa != null ? num(previa.get("id_persona_anterior")) : num(v.get("id_persona_responsable"));
+        Object titularNombre = previa != null ? previa.get("nombre_anterior") : v.get("responsable_nombre");
+        if (previa != null) jdbc.update("update vehiculo_asignaciones set estado = 'DEVUELTA', devuelto = ?, km_regreso = ? where id_asignacion = ?",
+                ahora(), entero(v.get("km_actual")), num(previa.get("id_asignacion")));
+        jdbc.update("insert into vehiculo_asignaciones (id_vehiculo, id_persona, nombre, id_persona_anterior, nombre_anterior, desde, hasta, motivo, km_salida, estado, quien) values (?,?,?,?,?,?,?,?,?,?,?)",
+                id, persona, corto(nombre, 180), titular, titularNombre, ahora(), Timestamp.valueOf(hasta), motivo, entero(v.get("km_actual")), "ACTIVA", corto(quien, 180));
+        jdbc.update("update vehiculos set id_persona_responsable = ?, responsable_nombre = ?, fecha_actualizacion = ? where id_vehiculo = ?", persona, corto(nombre, 180), ahora(), id);
+        evento(id, "PRESTAMO", "Lo trae " + nombre + " hasta " + textoHasta(hasta) + (motivo != null ? " (" + motivo + ")" : ""), quien);
+        if (titular != null && !titular.equals(persona))
+            avisarPersona(titular, "🔑 Tu vehículo " + v.get("placas"), "Lo trae " + primerNombre(nombre) + " hasta " + textoHasta(hasta) + ".", "asig-" + id);
+    }
+
+    // Entregar: regresa al titular. Lo hace quien lo trae o el administrador.
+    public Map<String, Object> devolver(Long id, Map<String, Object> d) {
+        Map<String, Object> v = vehiculo(id);
+        Map<String, Object> a = asignacionActiva(id);
+        if (a == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "Este vehículo no está prestado");
+        Usuario u = usuarioActual();
+        if (!esAdminFlota() && !Objects.equals(num(a.get("id_persona")), idPersona(u))) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Solo quien lo trae puede entregarlo");
+        Integer km = entero(d == null ? null : d.get("km"));
+        Integer actual = entero(v.get("km_actual"));
+        if (km != null && actual != null && km < actual) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El kilometraje no puede ser menor que el último reportado (" + fmt(actual) + " km)");
+        terminarPrestamo(id, v, a, km, "DEVUELTA", nombreDe(u));
+        return Map.of("success", true);
+    }
+
+    private void terminarPrestamo(Long id, Map<String, Object> v, Map<String, Object> a, Integer km, String estado, String quien) {
+        Integer kmFin = km != null ? km : entero(v.get("km_actual"));
+        jdbc.update("update vehiculo_asignaciones set estado = ?, devuelto = ?, km_regreso = ? where id_asignacion = ?", estado, ahora(), kmFin, num(a.get("id_asignacion")));
+        Long titular = num(a.get("id_persona_anterior"));
+        jdbc.update("update vehiculos set id_persona_responsable = ?, responsable_nombre = ?, fecha_actualizacion = ? where id_vehiculo = ?", titular, a.get("nombre_anterior"), ahora(), id);
+        if (km != null) jdbc.update("update vehiculos set km_actual = greatest(coalesce(km_actual, 0), ?), km_fecha = ? where id_vehiculo = ?", km, ahora(), id);
+        Integer recorrido = kmFin != null && entero(a.get("km_salida")) != null ? kmFin - entero(a.get("km_salida")) : null;
+        evento(id, "PRESTAMO", ("VENCIDA".equals(estado) ? "Se terminó el préstamo de " : "Entregó ") + a.get("nombre")
+                + (recorrido != null && recorrido > 0 ? " · recorrió " + fmt(recorrido) + " km" : "")
+                + (a.get("nombre_anterior") != null ? ". Regresa a " + a.get("nombre_anterior") : ""), quien);
+        if (titular != null) avisarPersona(titular, "🔑 Tu vehículo " + v.get("placas") + " regresó contigo", "Lo entregó " + primerNombre(String.valueOf(a.get("nombre"))) + ".", "asig-" + id);
+    }
+
+    // Administrador: confirma o rechaza a quien pidió quedarse con el vehículo
+    public Map<String, Object> decidirSolicitud(Long idAsig, boolean aceptar) {
+        soloAdmin();
+        List<Map<String, Object>> l = jdbc.queryForList("select * from vehiculo_asignaciones where id_asignacion = ? and estado = 'SOLICITADA'", idAsig);
+        if (l.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "Esa solicitud ya se atendió");
+        Map<String, Object> s = l.get(0);
+        Long id = num(s.get("id_vehiculo"));
+        Map<String, Object> v = vehiculo(id);
+        String quien = nombreDe(usuarioActual());
+        if (!aceptar) {
+            jdbc.update("update vehiculo_asignaciones set estado = 'RECHAZADA' where id_asignacion = ?", idAsig);
+            evento(id, "RESPONSABLE", "No se aceptó el cambio a " + s.get("nombre"), quien);
+            avisarPersona(num(s.get("id_persona")), "🔑 " + v.get("placas"), "El administrador no confirmó el cambio de responsable.", "asig-" + id);
+            return Map.of("success", true);
+        }
+        Map<String, Object> a = asignacionActiva(id);
+        if (a != null) jdbc.update("update vehiculo_asignaciones set estado = 'CERRADA', devuelto = ? where id_asignacion = ?", ahora(), num(a.get("id_asignacion")));
+        jdbc.update("update vehiculo_asignaciones set estado = 'PERMANENTE', km_salida = ? where id_asignacion = ?", entero(v.get("km_actual")), idAsig);
+        jdbc.update("update vehiculos set id_persona_responsable = ?, responsable_nombre = ?, fecha_actualizacion = ? where id_vehiculo = ?", num(s.get("id_persona")), s.get("nombre"), ahora(), id);
+        evento(id, "RESPONSABLE", "Nuevo responsable: " + s.get("nombre"), quien);
+        avisarPersona(num(s.get("id_persona")), "🔑 " + v.get("placas") + " ya es tuyo", "Ahora eres el responsable. Haz su Pit Stop cada semana.", "asig-" + id);
+        return Map.of("success", true);
+    }
+
+    // Cada 15 minutos: los préstamos que ya pasaron su hora regresan solos al titular
+    @Scheduled(cron = "0 */15 * * * *", zone = "America/Mexico_City")
+    public void vencerPrestamos() {
+        try {
+            for (Map<String, Object> a : jdbc.queryForList("select * from vehiculo_asignaciones where estado = 'ACTIVA' and hasta is not null and hasta < ?", ahora())) {
+                Long id = num(a.get("id_vehiculo"));
+                List<Map<String, Object>> v = jdbc.queryForList("select * from vehiculos where id_vehiculo = ?", id);
+                if (v.isEmpty()) continue;
+                terminarPrestamo(id, v.get(0), a, null, "VENCIDA", "DOZZER");
+                avisarPersona(num(a.get("id_persona")), "🔑 Terminó tu préstamo de " + v.get(0).get("placas"), "Si todavía lo traes, vuelve a escanear su QR.", "asig-" + id);
+            }
+        } catch (Exception e) { log.warn("No se pudieron cerrar los préstamos vencidos: {}", e.getMessage()); }
+    }
+
+    // Administrador: cambio de responsable por un tiempo (préstamo) desde la ficha
+    public Map<String, Object> prestarAdmin(Long id, Long persona, String hastaTxt, String motivo) {
+        soloAdmin();
+        Map<String, Object> v = vehiculo(id);
+        if (persona == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige a quién se lo prestas");
+        String nombre = personaRepository.findById(persona).map(Persona::getNombreCompleto).orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "La persona no existe"));
+        LocalDate f = fecha(hastaTxt);
+        LocalDate hoy = LocalDate.now(MX);
+        if (f == null || f.isBefore(hoy) || f.isAfter(hoy.plusDays(90))) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige hasta cuándo (máximo 90 días)");
+        prestar(id, v, persona, nombre, f.atTime(23, 59, 59), corto(motivo, 300), nombreDe(usuarioActual()));
+        avisarPersona(persona, "🔑 Te prestaron " + v.get("placas"), "Hasta " + textoHasta(f.atTime(23, 59, 59)) + ". Haz su Pit Stop antes de salir.", "asig-" + id);
+        return ficha(id);
+    }
+
+    // Cambio de responsable definitivo: cierra cualquier préstamo o solicitud abiertos
+    private void cerrarAsignaciones(Long id) {
+        jdbc.update("update vehiculo_asignaciones set estado = 'CERRADA', devuelto = ? where id_vehiculo = ? and estado = 'ACTIVA'", ahora(), id);
+        jdbc.update("update vehiculo_asignaciones set estado = 'RECHAZADA' where id_vehiculo = ? and estado = 'SOLICITADA'", id);
+    }
+
+    private void avisarPersona(Long persona, String titulo, String cuerpo, String etiqueta) {
+        if (persona == null) return;
+        Set<Long> ids = new HashSet<>(jdbc.queryForList("select id_usuario from usuarios where id_persona = ? and activo", Long.class, persona));
+        if (!ids.isEmpty()) push.enviarDespues(ids, titulo, cuerpo, "/?ir=vehiculo", etiqueta);
+    }
+
+    private static String textoHasta(LocalDateTime h) {
+        LocalDate hoy = LocalDate.now(MX);
+        if (h.toLocalDate().equals(hoy)) return "hoy a las " + String.format("%02d:%02d", h.getHour(), h.getMinute());
+        return texto(h.toLocalDate());
     }
 
     // ===================== Utilidades =====================
