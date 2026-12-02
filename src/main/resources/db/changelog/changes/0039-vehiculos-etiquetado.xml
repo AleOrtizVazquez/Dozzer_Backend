@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+        http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.31.xsd">
+
+    <!-- CONTROL VEHICULAR (3): etiquetado QR de las unidades.
+         etiqueta_impresa: cuándo se imprimió su etiqueta (falta pegarla).
+         etiqueta_fecha / etiqueta_quien: el administrador de flota la escaneó ya pegada en la unidad. -->
+    <changeSet id="0039-vehiculos-etiquetado" author="dozzer">
+        <addColumn tableName="vehiculos">
+            <column name="etiqueta_impresa" type="TIMESTAMP"/>
+            <column name="etiqueta_fecha" type="TIMESTAMP"/>
+            <column name="etiqueta_quien" type="VARCHAR(180)"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

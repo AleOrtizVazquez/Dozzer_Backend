@@ -231,7 +231,8 @@ public class VehiculoService {
         for (String k : List.of("id_vehiculo", "consecutivo", "marca", "modelo", "anio", "color", "placas", "numero_serie", "tarjeta_circulacion",
                 "numero_economico", "estado", "id_sede", "sede_nombre", "id_persona_responsable", "responsable_nombre", "poliza_numero", "aseguradora",
                 "poliza_inicio", "poliza_vigencia", "tenencia_anio", "holograma", "verifica_sem1", "verifica_sem2", "proxima_verificacion",
-                "km_actual", "km_fecha", "servicio_km", "servicio_fecha", "servicio_cada_km", "servicio_cada_meses", "notas")) m.put(k, v.get(k));
+                "km_actual", "km_fecha", "servicio_km", "servicio_fecha", "servicio_cada_km", "servicio_cada_meses", "notas",
+                "etiqueta_impresa", "etiqueta_fecha", "etiqueta_quien")) m.put(k, v.get(k));
         if (completo) m.put("codigo_qr", v.get("codigo_qr"));
         List<Map<String, Object>> items = new ArrayList<>();
         int salud = 100;
@@ -1044,10 +1045,12 @@ public class VehiculoService {
     @Transactional(readOnly = true)
     public Map<String, Object> porQr(String codigo) {
         String c = codigo == null ? "" : codigo.trim().toUpperCase();
-        List<Map<String, Object>> l = jdbc.queryForList("select id_vehiculo, marca, modelo, placas, color, id_persona_responsable, responsable_nombre from vehiculos where activo and upper(codigo_qr) = ?", c);
+        List<Map<String, Object>> l = jdbc.queryForList("select id_vehiculo, marca, modelo, placas, color, id_persona_responsable, responsable_nombre, numero_economico, etiqueta_fecha from vehiculos where activo and upper(codigo_qr) = ?", c);
         if (l.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Ese QR no es de ningún vehículo de DOZZER");
         Map<String, Object> m = new LinkedHashMap<>(l.get(0));
         Long yo = idPersona(usuarioActual());
+        m.put("etiquetada", m.remove("etiqueta_fecha") != null);
+        m.put("admin", esAdminFlota());
         m.put("es_mio", Objects.equals(num(m.get("id_persona_responsable")), yo));
         m.put("qr", c);
         m.put("tengo_persona", yo != null);
@@ -1360,6 +1363,53 @@ public class VehiculoService {
         // Si nadie administra la flota, avisa a los administradores generales
         if (flota.isEmpty()) flota = new HashSet<>(jdbc.queryForList("select distinct ur.id_usuario from usuario_roles ur join roles r on r.id = ur.id_rol join usuarios u on u.id_usuario = ur.id_usuario where r.nombre = 'ADMIN' and u.activo", Long.class));
         if (!flota.isEmpty()) push.enviarDespues(flota, titulo, cuerpo, "/?ir=flota", etiqueta);
+    }
+
+    // ===================== Etiquetado QR de las unidades =====================
+    // El QR de cada vehículo ya existe (codigo_qr). Aquí solo se lleva el control: impresa → pegada (escaneada por el administrador).
+
+    // Se imprimieron sus etiquetas: quedan "por pegar" hasta que se escaneen
+    public Map<String, Object> marcarEtiquetasImpresas(List<Long> ids) {
+        soloAdmin();
+        if (ids == null || ids.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige qué vehículos imprimir");
+        Timestamp t = ahora();
+        jdbc.batchUpdate("update vehiculos set etiqueta_impresa = ? where id_vehiculo = ? and activo",
+                ids.stream().filter(Objects::nonNull).distinct().limit(500).map(i -> new Object[]{t, i}).toList());
+        return Map.of("success", true);
+    }
+
+    // El administrador escanea el QR ya pegado en la unidad: queda etiquetada
+    public Map<String, Object> confirmarEtiqueta(String codigo) {
+        soloAdmin();
+        String c = codigo == null ? "" : codigo.trim().toUpperCase().replaceAll("[^A-Z0-9]", "");
+        List<Map<String, Object>> l = jdbc.queryForList("select id_vehiculo, placas, marca, modelo, numero_economico, etiqueta_fecha from vehiculos where activo and upper(codigo_qr) = ?", c);
+        if (l.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Ese QR no es de ningún vehículo de DOZZER (o es una etiqueta anterior que ya se reemplazó)");
+        Map<String, Object> v = l.get(0);
+        Long id = num(v.get("id_vehiculo"));
+        boolean ya = v.get("etiqueta_fecha") != null;
+        if (!ya) {
+            String quien = nombreDe(usuarioActual());
+            jdbc.update("update vehiculos set etiqueta_fecha = ?, etiqueta_quien = ?, etiqueta_impresa = coalesce(etiqueta_impresa, ?) where id_vehiculo = ?",
+                    ahora(), corto(quien, 180), ahora(), id);
+            evento(id, "ETIQUETA", "Se pegó la etiqueta QR en la unidad", quien);
+        }
+        Map<String, Object> r = new LinkedHashMap<>(v);
+        r.remove("etiqueta_fecha");
+        r.put("ya", ya);
+        Map<String, Object> c2 = jdbc.queryForMap("select count(*) total, count(etiqueta_fecha) etiquetados from vehiculos where activo");
+        r.putAll(c2);
+        return r;
+    }
+
+    // Etiqueta dañada o perdida: nuevo QR. El anterior deja de funcionar y hay que volver a pegarla.
+    public Map<String, Object> nuevaEtiqueta(Long id) {
+        soloAdmin();
+        vehiculo(id);
+        String nuevo = UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+        jdbc.update("update vehiculos set codigo_qr = ?, etiqueta_impresa = null, etiqueta_fecha = null, etiqueta_quien = null, fecha_actualizacion = ? where id_vehiculo = ?",
+                nuevo, ahora(), id);
+        evento(id, "ETIQUETA", "Se generó una etiqueta QR nueva; la anterior ya no funciona", nombreDe(usuarioActual()));
+        return Map.of("success", true, "codigo_qr", nuevo);
     }
 
     // ===================== Expediente: mantenimiento, papeles, fotos y préstamos =====================

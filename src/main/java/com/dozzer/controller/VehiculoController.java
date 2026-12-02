@@ -115,6 +115,24 @@ public class VehiculoController {
     @DeleteMapping("/mantenimientos/{idMant:\\d+}")
     public Map<String, Object> borrarMantenimiento(@PathVariable Long idMant) { return service.borrarMantenimiento(idMant); }
 
+    // ---- Etiquetado QR de las unidades ----
+    @PostMapping("/etiquetas/impresas")
+    public Map<String, Object> etiquetasImpresas(@RequestBody Map<String, Object> d) {
+        Object ids = d == null ? null : d.get("ids");
+        if (!(ids instanceof List<?> l)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige qué vehículos imprimir");
+        return service.marcarEtiquetasImpresas(l.stream().map(x -> {
+            try { return Long.valueOf(String.valueOf(x)); } catch (NumberFormatException e) { return null; }
+        }).toList());
+    }
+
+    @PostMapping("/etiquetas/confirmar")
+    public Map<String, Object> confirmarEtiqueta(@RequestBody Map<String, Object> d) {
+        return service.confirmarEtiqueta(d == null || d.get("qr") == null ? null : String.valueOf(d.get("qr")));
+    }
+
+    @PostMapping("/{id:\\d+}/etiqueta-nueva")
+    public Map<String, Object> etiquetaNueva(@PathVariable Long id) { return service.nuevaEtiqueta(id); }
+
     @PostMapping("/{id:\\d+}/prestar")
     public Map<String, Object> prestar(@PathVariable Long id, @RequestBody Map<String, Object> d) {
         Object p = d == null ? null : d.get("idPersona");
