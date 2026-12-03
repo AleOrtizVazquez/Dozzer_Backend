@@ -44,5 +44,6 @@
  <include file="db/changelog/changes/0037-vehiculos.xml"/>
  <include file="db/changelog/changes/0038-vehiculos-mantenimiento-documentos.xml"/>
  <include file="db/changelog/changes/0039-vehiculos-etiquetado.xml"/>
+ <include file="db/changelog/changes/0040-vehiculos-limpieza.xml"/>
 
 </databaseChangeLog>

@@ -53,10 +53,22 @@ public class VehiculoController {
                                                 @RequestParam String datos,
                                                 @RequestParam(required = false) Integer segundos,
                                                 @RequestParam(required = false) String qr,
-                                                @RequestParam(required = false) MultipartFile foto) throws IOException {
+                                                @RequestParam(required = false) MultipartFile foto,
+                                                @RequestParam(required = false) MultipartFile fotoLimpieza) throws IOException {
         if (datos.length() > 20_000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Datos demasiado grandes");
         byte[] bytes = foto != null && !foto.isEmpty() ? foto.getBytes() : null;
-        return service.registrarRevision(id, qr, km, segundos, datos, bytes, foto != null ? foto.getContentType() : null);
+        byte[] limp = fotoLimpieza != null && !fotoLimpieza.isEmpty() ? fotoLimpieza.getBytes() : null;
+        return service.registrarRevision(id, qr, km, segundos, datos, bytes, foto != null ? foto.getContentType() : null,
+                limp, fotoLimpieza != null ? fotoLimpieza.getContentType() : null);
+    }
+
+    // Cómo quedó el interior al entregar o al recibir la unidad (con foto si está sucio)
+    @PostMapping(value = "/{id:\\d+}/limpieza", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Map<String, Object> limpieza(@PathVariable Long id, @RequestParam String momento, @RequestParam String calificacion,
+                                        @RequestParam(required = false) String qr,
+                                        @RequestParam(required = false) MultipartFile foto) throws IOException {
+        byte[] bytes = foto != null && !foto.isEmpty() ? foto.getBytes() : null;
+        return service.registrarLimpieza(id, momento, calificacion, qr, bytes, foto != null ? foto.getContentType() : null);
     }
 
     // ---- Préstamo al escanear el QR (cualquier persona con cuenta) ----

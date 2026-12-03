@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+        http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.31.xsd">
+
+    <!-- CONTROL VEHICULAR (4): limpieza del interior.
+         Se califica en el Pit Stop (PITSTOP), al entregar un préstamo (ENTREGA) y al recibir la unidad de otra persona (RECIBE).
+         calificacion: IMPECABLE, LIMPIO, SUCIO, MUY_SUCIO. La foto solo se pide si está sucio y se guardan las últimas 3 por vehículo. -->
+    <changeSet id="0040-vehiculos-limpieza" author="dozzer">
+        <createTable tableName="vehiculo_limpiezas">
+            <column name="id_limpieza" type="BIGINT" autoIncrement="true"><constraints primaryKey="true" nullable="false"/></column>
+            <column name="id_vehiculo" type="BIGINT"><constraints nullable="false"/></column>
+            <column name="fecha" type="TIMESTAMP"><constraints nullable="false"/></column>
+            <column name="momento" type="VARCHAR(10)"><constraints nullable="false"/></column>
+            <column name="calificacion" type="VARCHAR(12)"><constraints nullable="false"/></column>
+            <!-- Quien califica -->
+            <column name="id_persona" type="BIGINT"/>
+            <column name="quien" type="VARCHAR(180)"/>
+            <!-- Quien traía la unidad (a quien se le atribuye cómo quedó) -->
+            <column name="id_persona_responsable" type="BIGINT"/>
+            <column name="responsable_nombre" type="VARCHAR(180)"/>
+            <column name="foto_key" type="VARCHAR(300)"/>
+            <column name="id_revision" type="BIGINT"/>
+        </createTable>
+        <createIndex tableName="vehiculo_limpiezas" indexName="ix_veh_limp_vehiculo"><column name="id_vehiculo"/><column name="fecha"/></createIndex>
+    </changeSet>
+
+    <changeSet id="0040-vehiculos-limpieza-rls" author="dozzer" dbms="postgresql">
+        <sql splitStatements="false">
+            ALTER TABLE vehiculo_limpiezas ENABLE ROW LEVEL SECURITY;
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                    EXECUTE 'REVOKE ALL ON vehiculo_limpiezas FROM anon';
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                    EXECUTE 'REVOKE ALL ON vehiculo_limpiezas FROM authenticated';
+                END IF;
+            END $$;
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

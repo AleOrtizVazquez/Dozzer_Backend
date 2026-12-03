@@ -196,6 +196,7 @@ public class VehiculoService {
         if (admin) {
             r.put("revisiones", ultimasRevisiones(id).stream().limit(12).map(this::revisionVista).toList());
             r.put("historial", jdbc.queryForList("select fecha, tipo, texto, quien from vehiculo_historial where id_vehiculo = ? order by fecha desc, id_evento desc limit 60", id));
+            r.put("limpiezas", limpiezas(id));
             Long per = num(v.get("id_persona_responsable"));
             r.put("responsable_con_acceso", per != null && personasConUsuario().contains(per));
             r.put("responsable_correo", per == null ? null : personaRepository.findById(per).map(Persona::getCorreo).orElse(null));
@@ -1106,6 +1107,11 @@ public class VehiculoService {
     }
 
     public Map<String, Object> registrarRevision(Long id, String qr, Integer km, Integer segundos, String datosJson, byte[] foto, String tipoFoto) {
+        return registrarRevision(id, qr, km, segundos, datosJson, foto, tipoFoto, null, null);
+    }
+
+    public Map<String, Object> registrarRevision(Long id, String qr, Integer km, Integer segundos, String datosJson, byte[] foto, String tipoFoto,
+                                                 byte[] fotoLimpieza, String tipoFotoLimpieza) {
         Map<String, Object> v = vehiculoParaRevisar(id, qr);
         Usuario u = usuarioActual();
         LocalDateTime ahora = LocalDateTime.now(MX);
@@ -1181,6 +1187,12 @@ public class VehiculoService {
             problemas.add(new String[]{"Golpe o daño en la carrocería" + (nota != null && !nota.isBlank() ? ": " + nota : ""), "leve"});
         }
 
+        // Limpieza del interior (los celulares con la versión anterior no la mandan: se acepta sin ella)
+        String limpieza = datos.get("limpieza") == null || String.valueOf(datos.get("limpieza")).isBlank() ? null : limpiezaValida(String.valueOf(datos.get("limpieza")));
+        if (limpieza != null && sucio(limpieza) && (fotoLimpieza == null || fotoLimpieza.length == 0))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Toma una foto del interior como evidencia");
+        if ("MUY_SUCIO".equals(limpieza)) problemas.add(new String[]{"Interior muy sucio: mandar a limpieza", "leve"});
+
         // ---- ¿Se ve raro? (no se rechaza: se le avisa al administrador) ----
         List<String> sospechas = new ArrayList<>();
         Integer porSemana = kmPorSemana(id);
@@ -1222,6 +1234,7 @@ public class VehiculoService {
         }, kh);
         Long idRev = kh.getKey().longValue();
         jdbc.update("update vehiculos set km_actual = ?, km_fecha = ? where id_vehiculo = ?", km, Timestamp.valueOf(ahora), id);
+        if (limpieza != null) guardarLimpieza(id, "PITSTOP", limpieza, idRev, per, nombreDe(u), per, nombreDe(u), fotoLimpieza, tipoFotoLimpieza);
 
         // Pendientes nuevos (sin repetir los que ya están abiertos)
         int nuevos = 0;
@@ -1363,6 +1376,87 @@ public class VehiculoService {
         // Si nadie administra la flota, avisa a los administradores generales
         if (flota.isEmpty()) flota = new HashSet<>(jdbc.queryForList("select distinct ur.id_usuario from usuario_roles ur join roles r on r.id = ur.id_rol join usuarios u on u.id_usuario = ur.id_usuario where r.nombre = 'ADMIN' and u.activo", Long.class));
         if (!flota.isEmpty()) push.enviarDespues(flota, titulo, cuerpo, "/?ir=flota", etiqueta);
+    }
+
+    // ===================== Limpieza del interior =====================
+    // Se califica con caritas. La foto solo se pide cuando está sucio, se comprime en el celular
+    // y por vehículo se guardan nada más las últimas FOTOS_LIMPIEZA (las anteriores se borran de la nube).
+
+    static final List<String> LIMPIEZAS = List.of("IMPECABLE", "LIMPIO", "SUCIO", "MUY_SUCIO");
+    static final Map<String, String> NOMBRES_LIMPIEZA = Map.of("IMPECABLE", "impecable", "LIMPIO", "limpio", "SUCIO", "sucio", "MUY_SUCIO", "muy sucio");
+    private static final int FOTOS_LIMPIEZA = 3;
+    private static final int MAX_FOTO_LIMPIEZA = 2 * 1024 * 1024;
+
+    private static String limpiezaValida(String l) {
+        String x = l == null ? "" : l.trim().toUpperCase(Locale.ROOT);
+        if (!LIMPIEZAS.contains(x)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Califica cómo está el interior");
+        return x;
+    }
+
+    private static boolean sucio(String l) { return "SUCIO".equals(l) || "MUY_SUCIO".equals(l); }
+
+    private void guardarLimpieza(Long id, String momento, String calif, Long idRev, Long idPersona, String quien, Long idResp, String respNombre, byte[] foto, String tipo) {
+        String fk = null;
+        if (foto != null && foto.length > 0 && sucio(calif)) {
+            if (foto.length > MAX_FOTO_LIMPIEZA) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "La foto es demasiado grande");
+            fk = fotoStorage.guardar("vehiculos/limpieza/" + id + "-" + UUID.randomUUID().toString().substring(0, 8), foto,
+                    tipo != null && tipo.startsWith("image/") ? tipo : "image/jpeg");
+        }
+        jdbc.update("insert into vehiculo_limpiezas (id_vehiculo, fecha, momento, calificacion, id_persona, quien, id_persona_responsable, responsable_nombre, foto_key, id_revision) values (?,?,?,?,?,?,?,?,?,?)",
+                id, ahora(), momento, calif, idPersona, corto(quien, 180), idResp, corto(respNombre, 180), fk, idRev);
+        if (fk == null) return;
+        // Solo las últimas fotos de limpieza de cada vehículo: las anteriores se borran para no llenar el espacio
+        for (Map<String, Object> x : jdbc.queryForList("select id_limpieza, foto_key from vehiculo_limpiezas where id_vehiculo = ? and foto_key is not null " +
+                "order by fecha desc, id_limpieza desc offset ?", id, FOTOS_LIMPIEZA)) {
+            jdbc.update("update vehiculo_limpiezas set foto_key = null where id_limpieza = ?", num(x.get("id_limpieza")));
+            try { fotoStorage.borrar(String.valueOf(x.get("foto_key"))); } catch (Exception e) { log.warn("No se pudo borrar una foto de limpieza: {}", e.getMessage()); }
+        }
+    }
+
+    // Al entregar un préstamo (ENTREGA: cómo lo dejo) o al llevarse la unidad de otra persona (RECIBE: cómo me la dejaron)
+    public Map<String, Object> registrarLimpieza(Long id, String momento, String calificacion, String qr, byte[] foto, String tipo) {
+        Map<String, Object> v = vehiculoParaRevisar(id, qr);
+        String m = momento == null ? "" : momento.trim().toUpperCase(Locale.ROOT);
+        if (!m.equals("ENTREGA") && !m.equals("RECIBE")) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Momento no válido");
+        String calif = limpiezaValida(calificacion);
+        if (sucio(calif) && (foto == null || foto.length == 0)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Toma una foto del interior como evidencia");
+        Usuario u = usuarioActual();
+        Long yo = idPersona(u);
+        String nombre = nombreDe(u);
+        // A quién se le atribuye: quien lo entrega, o quien lo traía antes de recibirlo
+        Long resp = m.equals("ENTREGA") ? yo : num(v.get("id_persona_responsable"));
+        String respNombre = m.equals("ENTREGA") ? nombre : (String) v.get("responsable_nombre");
+        guardarLimpieza(id, m, calif, null, yo, nombre, resp, respNombre, foto, tipo);
+        String placas = Objects.toString(v.get("placas"), "");
+        String txt = NOMBRES_LIMPIEZA.get(calif);
+        evento(id, "LIMPIEZA", m.equals("ENTREGA") ? nombre + " lo entregó " + txt
+                : nombre + " lo recibió " + txt + (respNombre != null && !Objects.equals(resp, yo) ? " (lo traía " + respNombre + ")" : ""), nombre);
+        if (sucio(calif)) {
+            avisarAdmins("🧽 " + placas + ": " + (m.equals("ENTREGA") ? "lo entregaron " : "lo dejaron ") + txt,
+                    m.equals("ENTREGA") ? "Lo entregó " + nombre + ". Hay foto de evidencia."
+                            : nombre + " lo recibió así" + (respNombre != null ? " de " + respNombre : "") + ". Hay foto de evidencia.", "limp-" + id);
+            if ("MUY_SUCIO".equals(calif)) {
+                Integer ya = jdbc.queryForObject("select count(*) from vehiculo_pendientes where id_vehiculo = ? and titulo = ? and estado in ('ABIERTO','EN_TALLER')",
+                        Integer.class, id, "Interior muy sucio: mandar a limpieza");
+                if (ya == null || ya == 0) jdbc.update("insert into vehiculo_pendientes (id_vehiculo, tipo, titulo, detalle, estado, km, fecha_creacion) values (?,?,?,?,?,?,?)",
+                        id, "PROBLEMA", "Interior muy sucio: mandar a limpieza", corto((m.equals("ENTREGA") ? "Lo entregó " : "Lo traía ") + Objects.toString(respNombre, "—"), 500),
+                        "ABIERTO", entero(v.get("km_actual")), ahora());
+            }
+        }
+        return Map.of("success", true);
+    }
+
+    private List<Map<String, Object>> limpiezas(Long id) {
+        List<Map<String, Object>> r = new ArrayList<>();
+        for (Map<String, Object> x : jdbc.queryForList("select fecha, momento, calificacion, quien, responsable_nombre, foto_key from vehiculo_limpiezas " +
+                "where id_vehiculo = ? order by fecha desc, id_limpieza desc limit 15", id)) {
+            Map<String, Object> m = new LinkedHashMap<>(x);
+            Object k = m.remove("foto_key");
+            m.put("foto_url", k == null ? null : fotoStorage.urlGrande(String.valueOf(k)));
+            m.put("foto_mini", k == null ? null : fotoStorage.urlMini(String.valueOf(k)));
+            r.add(m);
+        }
+        return r;
     }
 
     // ===================== Etiquetado QR de las unidades =====================
