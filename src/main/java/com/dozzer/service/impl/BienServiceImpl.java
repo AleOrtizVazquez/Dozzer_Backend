@@ -344,6 +344,19 @@ public class BienServiceImpl implements BienService {
         if (articulo == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Escribe qué es el bien");
         if (foto != null && foto.length > 0) validarFoto(foto, tipoFoto);
 
+        // Reintento desde el celular (la conexión se cortó y el alta sí había llegado): se devuelve el mismo bien, sin duplicarlo
+        String etiquetaPedida = obtenerTexto(datos, "etiqueta");
+        if (etiquetaPedida != null && !etiquetaPedida.isBlank()) {
+            Bien previo;
+            try { previo = bienRepository.findByEtiquetaAndActivoTrue(EtiquetaService.normalizar(etiquetaPedida)).orElse(null); }
+            catch (ResponseStatusException e) { previo = null; }   // código inválido: lo rechaza la asignación de abajo
+            if (previo != null && articulo.equalsIgnoreCase(String.valueOf(previo.getArticulo()).trim())
+                    && previo.getFechaVerificacion() != null
+                    && previo.getFechaVerificacion().isAfter(java.time.LocalDateTime.now().minusHours(24))) {
+                return convertirAMap(previo);
+            }
+        }
+
         Map<String,Object> d = new HashMap<>();
         d.put("articulo", articulo);
         d.put("idUbicacion", ubicacionValida(datos));

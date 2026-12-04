@@ -22,6 +22,9 @@ public interface BienRepository extends JpaRepository<Bien, Long> {
     // Consultar un bien activo por ID
     Optional<Bien> findByIdBienAndActivoTrue(Long idBien);
 
+    // Bien activo con esa etiqueta pegada
+    Optional<Bien> findByEtiquetaAndActivoTrue(String etiqueta);
+
     // Buscar un bien por su clave
     Optional<Bien> findByClave(String clave);
 
