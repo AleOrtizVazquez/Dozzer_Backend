@@ -1825,12 +1825,20 @@ public class VehiculoService {
         String motivo = corto(txt(d.get("motivo")), 300);
         String nombre = nombreDe(u), placas = String.valueOf(v.get("placas"));
         if ("PERMANENTE".equals(duracion)) {
-            jdbc.update("update vehiculo_asignaciones set estado = 'RECHAZADA' where id_vehiculo = ? and id_persona = ? and estado = 'SOLICITADA'", id, yo);
-            jdbc.update("insert into vehiculo_asignaciones (id_vehiculo, id_persona, nombre, id_persona_anterior, nombre_anterior, desde, motivo, estado, quien) values (?,?,?,?,?,?,?,?,?)",
-                    id, yo, corto(nombre, 180), num(v.get("id_persona_responsable")), v.get("responsable_nombre"), ahora(), motivo, "SOLICITADA", corto(nombre, 180));
-            evento(id, "RESPONSABLE", nombre + " pidió quedarse con el vehículo" + (motivo != null ? " (" + motivo + ")" : ""), nombre);
-            avisarAdmins("🔑 " + placas + ": cambio de responsable", nombre + " dice que ahora trae este vehículo. Toca para confirmar.", "asig-" + id);
-            return Map.of("success", true, "solicitud", true);
+            // Cambio de titular directo: no espera al administrador, solo se le avisa
+            Long anterior = activa != null ? num(activa.get("id_persona_anterior")) : num(v.get("id_persona_responsable"));
+            Object anteriorNombre = activa != null ? activa.get("nombre_anterior") : v.get("responsable_nombre");
+            if (activa != null) jdbc.update("update vehiculo_asignaciones set estado = 'CERRADA', devuelto = ?, km_regreso = ? where id_asignacion = ?",
+                    ahora(), entero(v.get("km_actual")), num(activa.get("id_asignacion")));
+            jdbc.update("update vehiculo_asignaciones set estado = 'RECHAZADA' where id_vehiculo = ? and estado = 'SOLICITADA'", id);
+            jdbc.update("insert into vehiculo_asignaciones (id_vehiculo, id_persona, nombre, id_persona_anterior, nombre_anterior, desde, motivo, km_salida, estado, quien) values (?,?,?,?,?,?,?,?,?,?)",
+                    id, yo, corto(nombre, 180), anterior, anteriorNombre, ahora(), motivo, entero(v.get("km_actual")), "PERMANENTE", corto(nombre, 180));
+            jdbc.update("update vehiculos set id_persona_responsable = ?, responsable_nombre = ?, fecha_actualizacion = ? where id_vehiculo = ?", yo, corto(nombre, 180), ahora(), id);
+            evento(id, "RESPONSABLE", "Nuevo titular: " + nombre + (anteriorNombre != null ? " (antes " + anteriorNombre + ")" : "") + (motivo != null ? " · " + motivo : ""), nombre);
+            avisarAdmins("🔑 " + placas + ": nuevo titular", nombre + " ahora es el titular" + (anteriorNombre != null ? " (antes " + anteriorNombre + ")" : "") + ".", "asig-" + id);
+            if (anterior != null && !anterior.equals(yo))
+                avisarPersona(anterior, "🔑 " + placas + " cambió de titular", "Ahora lo tiene " + primerNombre(nombre) + ". Si no es correcto, avisa al administrador.", "asig-" + id);
+            return Map.of("success", true, "titular", true);
         }
         LocalDateTime hasta;
         LocalDate hoy = LocalDate.now(MX);
