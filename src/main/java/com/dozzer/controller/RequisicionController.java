@@ -1,5 +1,6 @@
 package com.dozzer.controller;
 
+import com.dozzer.service.impl.RequisicionFlujoService;
 import com.dozzer.service.impl.RequisicionService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -16,6 +17,9 @@ public class RequisicionController {
 
     @Autowired
     private RequisicionService service;
+
+    @Autowired
+    private RequisicionFlujoService flujo;
 
     @GetMapping
     public List<Map<String, Object>> listar() { return service.listar(); }
@@ -42,6 +46,26 @@ public class RequisicionController {
 
     @PostMapping("/{id}/rechazar")
     public Map<String, Object> rechazar(@PathVariable Long id, @RequestBody Map<String, Object> datos) { return service.rechazar(id, datos); }
+
+    // Pasos de la validación: enviar, editar, enlace, regresar, rechazar, costo, stock, responderStock, comprar, recibir
+    @PostMapping("/{id}/paso/{accion}")
+    public Map<String, Object> paso(@PathVariable Long id, @PathVariable String accion, @RequestBody(required = false) Map<String, Object> datos) {
+        Map<String, Object> extra = flujo.accion(id, accion, datos);
+        Map<String, Object> r = new java.util.LinkedHashMap<>(service.obtener(id));
+        r.put("resultado", extra);
+        return r;
+    }
+
+    // Jefes y dirección que pueden validar en esa sede (para el revisor)
+    @GetMapping("/firmantes/{idSede}")
+    public List<Map<String, Object>> firmantes(@PathVariable Long idSede) {
+        flujo.exigirRevisor(idSede);
+        return flujo.firmantesPara(idSede);
+    }
+
+    // Códigos QR de las sedes que revisa
+    @GetMapping("/qr")
+    public List<Map<String, Object>> qr() { return flujo.misQr(); }
 
     @PostMapping("/{id}/cancelar")
     public Map<String, Object> cancelar(@PathVariable Long id) { return service.cancelar(id); }

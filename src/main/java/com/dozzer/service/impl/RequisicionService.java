@@ -39,6 +39,8 @@ public class RequisicionService {
     @Autowired private UsuarioRepository usuarioRepository;
     @Autowired private SedeRepository sedeRepository;
     @Autowired private PushService push;
+    @Autowired private RequisicionFlujoService flujo;
+    @Autowired private FotoStorageService fotos;
     @Autowired private DepartamentoRepository departamentoRepository;
     @Autowired private PuestoDepartamentoRepository puestoRepository;
     @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
@@ -103,9 +105,10 @@ public class RequisicionService {
     @Transactional(readOnly = true)
     public List<Map<String, Object>> listar() {
         Usuario u = actual();
+        Map<String, Set<Long>> funciones = flujo.funcionesDe(u);
         return documentoRepository.findByTipoOrderByIdDocumentoDesc(TIPO).stream()
-                .filter(d -> puedeVer(u, d))
-                .map(d -> resumen(d, u, false))
+                .filter(d -> puedeVer(u, funciones, d))
+                .map(d -> resumen(d, u, funciones, false))
                 .toList();
     }
 
@@ -113,8 +116,9 @@ public class RequisicionService {
     public Map<String, Object> obtener(Long id) {
         Usuario u = actual();
         Documento d = buscar(id);
-        if (!puedeVer(u, d)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No tienes acceso a esta requisición");
-        return resumen(d, u, true);
+        Map<String, Set<Long>> funciones = flujo.funcionesDe(u);
+        if (!puedeVer(u, funciones, d)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No tienes acceso a esta requisición");
+        return resumen(d, u, funciones, true);
     }
 
     // ---------- Crear ----------
@@ -135,28 +139,7 @@ public class RequisicionService {
         if (requerida.isBefore(LocalDate.now().minusDays(1)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "La fecha requerida no puede ser anterior a hoy");
 
-        List<Map<String, Object>> partidas = new ArrayList<>();
-        if (datos.get("partidas") instanceof List<?> l) {
-            for (Object o : l) {
-                if (!(o instanceof Map<?, ?> m)) continue;
-                String desc = limpio(m.get("descripcion"), 160);
-                if (desc.isBlank()) continue;
-                String cat = limpio(m.get("categoria"), 4).toUpperCase();
-                if (!CATEGORIAS.contains(cat)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige la categoría de \"" + desc + "\"");
-                double cant;
-                try { cant = Double.parseDouble(String.valueOf(m.get("cantidad"))); } catch (Exception e) { cant = 0; }
-                if (!(cant > 0) || cant > 1_000_000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Revisa la cantidad de \"" + desc + "\"");
-                Map<String, Object> p = new LinkedHashMap<>();
-                p.put("categoria", cat);
-                p.put("descripcion", desc);
-                p.put("unidad", limpio(m.get("unidad"), 12).isBlank() ? "PZA" : limpio(m.get("unidad"), 12).toUpperCase());
-                p.put("cantidad", cant == Math.floor(cant) ? (Object) (long) cant : cant);
-                p.put("observaciones", limpio(m.get("observaciones"), 160));
-                partidas.add(p);
-            }
-        }
-        if (partidas.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Agrega al menos una partida");
-        if (partidas.size() > 30) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Máximo 30 partidas por requisición");
+        List<Map<String, Object>> partidas = validarPartidas(datos.get("partidas"));
 
         Long idSede = yo.get("idSede") == null ? null : Long.valueOf(String.valueOf(yo.get("idSede")));
         if (idSede == null && !u.getSedes().isEmpty()) idSede = u.getSedes().iterator().next().getIdSede();
@@ -182,21 +165,58 @@ public class RequisicionService {
 
         Documento doc = new Documento();
         doc.setTipo(TIPO);
-        doc.setEstado("PENDIENTE");
+        // Sedes con jefes y dirección dados de alta: pasa por la validación con enlace y firma
+        boolean conFlujo = flujo.activoEn(idSede);
+        if (conFlujo) {
+            d.put("flujo", 2);
+            d.put("version", 1);
+            d.put("proyecto", limpio(datos.get("proyecto"), 120));
+            d.put("motivo", limpio(datos.get("motivo"), 300));
+        }
+        doc.setEstado(conFlujo ? "POR_REVISAR" : "PENDIENTE");
         doc.setIdSede(idSede);
         doc.setIdUsuarioSolicitante(u.getIdUsuario());
         doc.setDatos(d);
         doc.setFechaCreacion(LocalDateTime.now());
-        long n = documentoRepository.countByTipo(TIPO) + 1;
-        String folio;
-        do { folio = "RQ-" + String.format("%04d", n++); } while (documentoRepository.existsByFolio(folio));
+        String folio = flujo.siguienteFolio();
         doc.setFolio(folio);
         d.put("folio", folio);
-        documentoRepository.save(doc);
+        documentoRepository.saveAndFlush(doc);
+        if (conFlujo) {
+            flujo.iniciar(doc, nombre(u), "desde DOZZER");
+            return resumen(doc, u, true);
+        }
 
         avisar(destinatarios(idSede, false, u.getIdUsuario()), "Nueva requisición por autorizar",
                 nombre(u) + " · " + resumenPartidas(partidas), doc);
         return resumen(doc, u, true);
+    }
+
+    // Revisa lo que se pide: descripción, categoría, unidad y cantidad
+    static List<Map<String, Object>> validarPartidas(Object lista) {
+        List<Map<String, Object>> partidas = new ArrayList<>();
+        if (lista instanceof List<?> l) {
+            for (Object o : l) {
+                if (!(o instanceof Map<?, ?> m)) continue;
+                String desc = limpio(m.get("descripcion"), 160);
+                if (desc.isBlank()) continue;
+                String cat = limpio(m.get("categoria"), 4).toUpperCase();
+                if (!CATEGORIAS.contains(cat)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige la categoría de \"" + desc + "\"");
+                double cant;
+                try { cant = Double.parseDouble(String.valueOf(m.get("cantidad"))); } catch (Exception e) { cant = 0; }
+                if (!(cant > 0) || cant > 1_000_000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Revisa la cantidad de \"" + desc + "\"");
+                Map<String, Object> p = new LinkedHashMap<>();
+                p.put("categoria", cat);
+                p.put("descripcion", desc);
+                p.put("unidad", limpio(m.get("unidad"), 12).isBlank() ? "PZA" : limpio(m.get("unidad"), 12).toUpperCase());
+                p.put("cantidad", cant == Math.floor(cant) ? (Object) (long) cant : cant);
+                p.put("observaciones", limpio(m.get("observaciones"), 160));
+                partidas.add(p);
+            }
+        }
+        if (partidas.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Agrega al menos una partida");
+        if (partidas.size() > 30) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Máximo 30 partidas por requisición");
+        return partidas;
     }
 
     // ---------- Autorizar, aprobar, rechazar, cancelar ----------
@@ -254,10 +274,10 @@ public class RequisicionService {
     @Transactional
     public Map<String, Object> cancelar(Long id) {
         Usuario u = actual();
-        Documento doc = buscar(id);
+        Documento doc = flujo.bloquear(id);
         if (!u.getIdUsuario().equals(doc.getIdUsuarioSolicitante()))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Solo quien la pidió puede cancelarla");
-        if (!"PENDIENTE".equals(doc.getEstado())) throw new ResponseStatusException(HttpStatus.CONFLICT, "Ya no se puede cancelar: ya fue revisada");
+        if (!"PENDIENTE".equals(doc.getEstado()) && !"POR_REVISAR".equals(doc.getEstado())) throw new ResponseStatusException(HttpStatus.CONFLICT, "Ya no se puede cancelar: ya fue revisada");
         doc.setEstado("CANCELADA");
         documentoRepository.save(doc);
         return resumen(doc, u, true);
@@ -302,7 +322,8 @@ public class RequisicionService {
         return revisor && deLaSede(u, idSede);
     }
 
-    private boolean puedeVer(Usuario u, Documento d) {
+    private boolean puedeVer(Usuario u, Map<String, Set<Long>> funciones, Documento d) {
+        if (RequisicionFlujoService.esDeFlujo(d)) return flujo.puedeVer(u, funciones, d);
         return u.getIdUsuario().equals(d.getIdUsuarioSolicitante()) || puedeAutorizar(u, d.getIdSede());
     }
 
@@ -328,6 +349,10 @@ public class RequisicionService {
     // ---------- Utilidades ----------
 
     private Map<String, Object> resumen(Documento d, Usuario u, boolean completo) {
+        return resumen(d, u, flujo.funcionesDe(u), completo);
+    }
+
+    private Map<String, Object> resumen(Documento d, Usuario u, Map<String, Set<Long>> funciones, boolean completo) {
         Map<String, Object> datos = datosDe(d);
         List<Map<String, Object>> partidas = partidasDe(d);
         Map<String, Object> r = new LinkedHashMap<>();
@@ -348,12 +373,25 @@ public class RequisicionService {
         r.put("mia", mia);
         r.put("puedoAutorizar", "PENDIENTE".equals(d.getEstado()) && puedeAutorizar(u, d.getIdSede()));
         r.put("puedoAprobar", "AUTORIZADA".equals(d.getEstado()) && puedeAprobar(u, d.getIdSede()));
-        r.put("puedoCancelar", "PENDIENTE".equals(d.getEstado()) && mia);
+        r.put("puedoCancelar", ("PENDIENTE".equals(d.getEstado()) || "POR_REVISAR".equals(d.getEstado())) && mia);
+        if (RequisicionFlujoService.esDeFlujo(d)) {
+            List<String> acciones = flujo.acciones(u, funciones, d);
+            r.put("flujo", true);
+            r.put("idSede", d.getIdSede());
+            r.put("acciones", acciones);
+            // Mientras falta una firma no hay nada que atender en la app (solo reenviar el enlace)
+            r.put("porAtender", !acciones.isEmpty() && !acciones.contains("enlace"));
+            r.put("costo", datos.get("costo"));
+            if (completo) {
+                r.put("eventos", flujo.eventos(d.getIdDocumento()));
+                r.put("foto", datos.get("fotoKey") == null ? null : fotos.urlGrande(String.valueOf(datos.get("fotoKey"))));
+            }
+        }
         if (completo) r.put("datos", datos);
         return r;
     }
 
-    private static String resumenPartidas(List<Map<String, Object>> partidas) {
+    static String resumenPartidas(List<Map<String, Object>> partidas) {
         String t = partidas.stream().limit(3)
                 .map(p -> p.get("descripcion") + " ×" + p.get("cantidad"))
                 .collect(Collectors.joining(", "));
@@ -365,7 +403,7 @@ public class RequisicionService {
     }
 
     @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> partidasDe(Documento d) {
+    static List<Map<String, Object>> partidasDe(Documento d) {
         Object p = datosDe(d).get("partidas");
         if (!(p instanceof List<?> l)) return List.of();
         return l.stream().filter(x -> x instanceof Map).map(x -> (Map<String, Object>) x).toList();
@@ -392,13 +430,13 @@ public class RequisicionService {
 
     private static String texto(String v) { return v == null ? "" : v; }
 
-    private static String limpio(Object v, int max) {
+    static String limpio(Object v, int max) {
         String s = v == null ? "" : String.valueOf(v).replaceAll("\\s+", " ").trim();
         return s.length() > max ? s.substring(0, max) : s;
     }
 
     // Firma dibujada en pantalla: PNG en base64 de tamaño razonable (vacía = firma en papel)
-    private static String firmaValida(Object v) {
+    static String firmaValida(Object v) {
         String s = v == null ? "" : String.valueOf(v);
         if (s.isBlank()) return null;
         if (!s.startsWith("data:image/png;base64,") || s.length() > 200_000 || !s.substring(22).matches("[A-Za-z0-9+/=]+"))

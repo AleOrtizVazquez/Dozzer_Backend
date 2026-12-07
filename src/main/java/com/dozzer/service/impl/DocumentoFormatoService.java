@@ -216,7 +216,7 @@ public class DocumentoFormatoService {
                 // Las requisiciones tienen su propia pestaña
                 // Requisiciones: solo ya autorizadas (las que van en trámite se ven en su pestaña)
                 .filter(doc -> !RequisicionService.TIPO.equals(doc.getTipo())
-                        || "AUTORIZADA".equals(doc.getEstado()) || "APROBADA".equals(doc.getEstado()))
+                        || requisicionAutorizada(doc))
                 .filter(doc -> tipo == null || tipo.isBlank() || tipo.equalsIgnoreCase(doc.getTipo())
                         || ("ACTAS".equalsIgnoreCase(tipo) && doc.getTipo() != null && doc.getTipo().startsWith("ACTA")))
                 .filter(doc -> idSolicitud == null || idSolicitud.equals(doc.getIdSolicitud()))
@@ -235,8 +235,12 @@ public class DocumentoFormatoService {
         r.put("RESGUARDO", docs.stream().filter(d -> "RESGUARDO".equals(d.getTipo())).count());
         r.put("TRANSFERENCIA", docs.stream().filter(d -> "TRANSFERENCIA".equals(d.getTipo())).count());
         r.put("REQUISICION", docs.stream().filter(d -> RequisicionService.TIPO.equals(d.getTipo())
-                && ("AUTORIZADA".equals(d.getEstado()) || "APROBADA".equals(d.getEstado()))).count());
+                && requisicionAutorizada(d)).count());
         return r;
+    }
+
+    private static boolean requisicionAutorizada(Documento d) {
+        return "AUTORIZADA".equals(d.getEstado()) || "APROBADA".equals(d.getEstado()) || RequisicionFlujoService.VALIDADAS.contains(d.getEstado());
     }
 
     @Transactional(readOnly = true)

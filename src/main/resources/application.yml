@@ -85,6 +85,16 @@
       # false = si no hay Cloudinary ni R2, NO se aceptan fotos (nunca se guardan en local por accidente).
       permitir-local: ${FOTOS_PERMITIR_LOCAL:false}
 
+    # Requisiciones: dirección de la app para los enlaces, límite entre compras menores y mayores,
+    # y correo automático (Brevo). Las llaves van como variables de entorno en Render.
+    frontend-url: ${FRONTEND_URL:https://dozzer.pages.dev}
+    requisiciones:
+      limite: ${REQUISICIONES_LIMITE:2000}
+    correo:
+      api-key: ${BREVO_API_KEY:}
+      remitente: ${CORREO_REMITENTE:}
+      url: ${CORREO_URL:https://api.brevo.com/v3/smtp/email}
+
     admin:
       email: ${DOZZER_ADMIN_EMAIL:admin@dozzer.com}
       password: ${DOZZER_ADMIN_PASSWORD:AdminDOZZER2026!}
