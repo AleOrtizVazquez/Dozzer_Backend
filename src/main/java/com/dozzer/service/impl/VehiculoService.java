@@ -1511,7 +1511,7 @@ public class VehiculoService {
     static final List<String> TIPOS_MANT = List.of("AFINACION", "ELECTRICO", "FRENOS", "LLANTAS", "HOJALATERIA", "LIMPIEZA", "SINIESTRO", "OTRO");
     static final Map<String, String> NOMBRES_MANT = Map.of("AFINACION", "Afinación / servicio", "ELECTRICO", "Servicio eléctrico", "FRENOS", "Suspensión y frenos",
             "LLANTAS", "Llantas", "HOJALATERIA", "Hojalatería y pintura", "LIMPIEZA", "Limpieza", "SINIESTRO", "Siniestro", "OTRO", "Otro");
-    static final List<String> TIPOS_DOC = List.of("TARJETA", "LICENCIA", "POLIZA", "VERIFICACION", "TENENCIA", "OTRO");
+    static final List<String> TIPOS_DOC = List.of("TARJETA", "FACTURA", "LICENCIA", "POLIZA", "VERIFICACION", "TENENCIA", "OTRO");
     static final List<String> POSICIONES_FOTO = List.of("frente", "atras", "izquierda", "derecha");
     private static final int MAX_DOC = 3 * 1024 * 1024;
 
@@ -1740,6 +1740,7 @@ public class VehiculoService {
     private static String nombreDoc(String tipo) {
         return switch (tipo) {
             case "TARJETA" -> "tarjeta de circulación";
+            case "FACTURA" -> "factura del vehículo";
             case "LICENCIA" -> "licencia de manejo";
             case "POLIZA" -> "póliza de seguro";
             case "VERIFICACION" -> "constancia de verificación";
