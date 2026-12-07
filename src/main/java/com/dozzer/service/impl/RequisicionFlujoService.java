@@ -399,6 +399,7 @@ public class RequisicionFlujoService {
         Map<String, Object> f = jdbc.queryForMap("select nombre, correo, firma from requisicion_firmantes where id_firmante = ? and activo", idFirmante);
         String quien = (String) f.get("nombre");
         List<String> folios = new ArrayList<>();
+        Map<Object, Map<String, Object>> siguientes = new LinkedHashMap<>();
         // Siempre en el mismo orden, para que dos personas firmando a la vez no se estorben
         for (long[] it : items.stream().sorted(Comparator.comparingLong(x -> x[0])).toList()) {
             Documento doc = bloquear(it[0]);
@@ -420,7 +421,8 @@ public class RequisicionFlujoService {
                 if (!jefe) d.put("pasoACompras", true);
                 guardar(doc, d, jefe ? "EN_DIRECCION" : "EN_COMPRAS", quien, (jefe ? "Autorizó" : "Aprobó") + " con su " + metodo);
                 if (jefe) {
-                    avisar("REVISOR", doc, enviarADireccion(doc) ? "Autorizada: ya se envió a Dirección" : "Autorizada: envía el enlace a Dirección");
+                    enviarADireccion(doc, siguientes);
+                    avisar("REVISOR", doc, "El jefe autorizó: sigue la firma de Dirección");
                 } else {
                     avisar("COMPRAS_MAYOR", doc, "Requisición validada: falta el costo");
                     avisar("INVENTARIO", doc, "Requisición validada: pasó a Compras");
@@ -433,19 +435,28 @@ public class RequisicionFlujoService {
         String lista = String.join(", ", folios);
         correo.enviarDespues((String) f.get("correo"), (aprobar ? "Aprobaste " : "No aprobaste ") + lista,
                 "Se registró tu decisión con tu " + metodo + ": " + lista + ".\nSi no fuiste tú, avisa de inmediato al administrador de DOZZER.", null, null);
-        return Map.of("ok", true, "folios", folios);
+        return Map.of("ok", true, "folios", folios, "siguientes", new ArrayList<>(siguientes.values()));
     }
 
-    // Con correo configurado el enlace sale solo; si no, el revisor lo copia desde la requisición
-    private boolean enviarADireccion(Documento doc) {
+    // Cadena de mando: el jefe que autoriza le pasa el enlace a Dirección por WhatsApp, sin regresar al revisor.
+    // Un solo enlace por persona aunque se autoricen varias. Tener el enlace no permite firmar: hace falta el PIN o la huella de Dirección.
+    @SuppressWarnings("unchecked")
+    private void enviarADireccion(Documento doc, Map<Object, Map<String, Object>> siguientes) {
         try {
-            Map<String, Object> dir = firmanteDelPaso(doc), extra = new HashMap<>();
-            if (!correo.activo()) return false;
-            mandarEnlace(doc, dir, extra);
-            return Boolean.TRUE.equals(extra.get("correoEnviado"));
+            Map<String, Object> dir = firmanteDelPaso(doc);
+            Map<String, Object> s = siguientes.get(dir.get("id_firmante"));
+            if (s == null) {
+                Map<String, Object> extra = new HashMap<>();
+                mandarEnlace(doc, dir, extra);
+                s = new LinkedHashMap<>();
+                s.put("nombre", dir.get("nombre"));
+                s.put("enlace", extra.get("enlace"));
+                s.put("folios", new ArrayList<String>());
+                siguientes.put(dir.get("id_firmante"), s);
+            }
+            ((List<String>) s.get("folios")).add(doc.getFolio());
         } catch (ResponseStatusException e) {
             log.warn("{}: quien aprueba por dirección ya no está activo", doc.getFolio());
-            return false;
         }
     }
 

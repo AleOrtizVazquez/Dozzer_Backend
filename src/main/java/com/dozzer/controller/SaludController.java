@@ -13,6 +13,6 @@ public class SaludController {
     @GetMapping("/api/salud")
     public Map<String, Object> salud() {
         // "v" identifica la versión publicada (para saber si Render ya tomó el último cambio)
-        return Map.of("ok", true, "v", "2026-12-07-requisiciones-validacion");
+        return Map.of("ok", true, "v", "2026-12-07-requisiciones-validacion-2");
     }
 }
