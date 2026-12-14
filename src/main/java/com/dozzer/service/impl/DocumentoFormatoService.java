@@ -22,8 +22,12 @@ import java.util.stream.Collectors;
 @Transactional
 public class DocumentoFormatoService {
 
-    private static final DateTimeFormatter FECHA =
-            DateTimeFormatter.ofPattern("dd 'DE' MMMM 'DE' yyyy", new Locale("es", "MX"));
+    // Fecha como en los formatos en papel: 15-06-2026
+    private static final DateTimeFormatter FECHA_CORTA = DateTimeFormatter.ofPattern("dd-MM-yyyy");
+
+    // Valida todos los formatos de bienes (alta, baja, transferencia y resguardo)
+    public static final String VALIDO_NOMBRE = "Juan Carlos Zuno Muñiz";
+    public static final String VALIDO_CARGO = "Jefe de Recursos Materiales";
 
     @Autowired private DocumentoRepository documentoRepository;
     @Autowired private UsuarioRepository usuarioRepository;
@@ -37,18 +41,14 @@ public class DocumentoFormatoService {
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("tipo", tipo);
         d.put("folio", "");
-        String sede = bien.getUbicacion() != null && bien.getUbicacion().getSede() != null
-                ? bien.getUbicacion().getSede().getNombreSede() : "";
+        Sede sedeBien = bien.getUbicacion() != null ? bien.getUbicacion().getSede() : null;
+        String sede = sedeBien != null ? texto(sedeBien.getNombreSede()) : "";
         d.put("sede", sede);
         LocalDateTime fecha = solicitud != null && solicitud.getFechaSolicitud() != null
                 ? solicitud.getFechaSolicitud() : LocalDateTime.now();
-        d.put("fecha", fecha.format(FECHA).toUpperCase(new Locale("es", "MX")));
+        d.put("fecha", fecha.format(FECHA_CORTA));
 
-        Map<String, Object> fila = new LinkedHashMap<>();
-        fila.put("inventario", texto(bien.getClave()));
-        fila.put("descripcion", unir(" · ", bien.getArticulo(), bien.getMarca() != null ? bien.getMarca().getNombreMarca() : null));
-        fila.put("modeloSerie", unir(" / ", bien.getModelo(), bien.getNumeroSerie()));
-        d.put("filas", List.of(fila));
+        d.put("filas", List.of(filaBien(bien)));
 
         List<Map<String, Object>> detalle = new ArrayList<>();
         detalle.add(campo("Clasificación", bien.getClasificacion() != null ? bien.getClasificacion().getNombre() : null));
@@ -65,12 +65,9 @@ public class DocumentoFormatoService {
         if (solicitud != null && solicitud.getMotivoResolucion() != null && !solicitud.getMotivoResolucion().isBlank())
             obs.add("Comentario del administrador: " + solicitud.getMotivoResolucion().trim());
         if (observacionesExtra != null && !observacionesExtra.isBlank()) obs.add(observacionesExtra);
-        if ("ALTA".equals(tipo) && bien.getCaracteristicas() != null && !bien.getCaracteristicas().isBlank())
-            obs.add("Características: " + bien.getCaracteristicas().trim());
         d.put("observaciones", String.join("\n", obs));
 
-        d.put("solicito", nombre(solicitante));
-        d.put("autorizo", nombre(autorizo));
+        ponerFirmantes(d, solicitante, autorizo);
 
         // Correos sugeridos para compartir
         List<Map<String, Object>> contactos = new ArrayList<>();
@@ -92,9 +89,8 @@ public class DocumentoFormatoService {
         doc.setDatos(d);
         documentoRepository.saveAndFlush(doc);
 
-        // Folio con el número del documento: A-26-0001 / B-26-0002
-        String folio = ("ALTA".equals(tipo) ? "A" : "B") + "-" + String.valueOf(fecha.getYear()).substring(2)
-                + "-" + String.format("%04d", doc.getIdDocumento());
+        // Folio como en el formato en papel: prefijo de la sede + consecutivo del tipo en esa sede (CE0001)
+        String folio = siguienteFolio(tipo, sedeBien);
         doc.setFolio(folio);
         Map<String, Object> conFolio = new LinkedHashMap<>(d);
         conFolio.put("folio", folio);
@@ -110,27 +106,31 @@ public class DocumentoFormatoService {
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("tipo", "TRANSFERENCIA");
         d.put("folio", "");
-        String sede = primero.getUbicacion() != null && primero.getUbicacion().getSede() != null
-                ? primero.getUbicacion().getSede().getNombreSede() : "";
-        d.put("sede", sede);
-        LocalDateTime fecha = LocalDateTime.now();
-        d.put("fecha", fecha.format(FECHA).toUpperCase(new Locale("es", "MX")));
+        Sede sedeDestino = primero.getUbicacion() != null ? primero.getUbicacion().getSede() : null;
+        String sede = sedeDestino != null ? texto(sedeDestino.getNombreSede()) : "";
+        LocalDateTime fecha = solicitud != null && solicitud.getFechaSolicitud() != null
+                ? solicitud.getFechaSolicitud() : LocalDateTime.now();
+        d.put("fecha", fecha.format(FECHA_CORTA));
 
         List<Map<String, Object>> filas = new ArrayList<>();
         Set<String> entregan = new LinkedHashSet<>();
+        Set<String> sedesOrigen = new LinkedHashSet<>();
         for (int i = 0; i < bienes.size(); i++) {
             Bien b = bienes.get(i);
             MovimientoBienService.Foto a = i < antes.size() ? antes.get(i) : null;
-            Map<String, Object> fila = new LinkedHashMap<>();
-            fila.put("inventario", texto(b.getClave()));
-            fila.put("descripcion", unir(" · ", b.getArticulo(), b.getMarca() != null ? b.getMarca().getNombreMarca() : null));
-            fila.put("modeloSerie", unir(" / ", b.getModelo(), b.getNumeroSerie()));
+            Map<String, Object> fila = filaBien(b);
             String quien = a == null ? "" : (a.responsable() != null ? a.responsable() : a.usuario() != null ? a.usuario() : "Sin asignar");
             fila.put("origen", unir(" · ", a != null ? a.ubicacion() : null, quien));
+            if (a != null && a.sede() != null && !a.sede().isBlank()) sedesOrigen.add(a.sede());
             filas.add(fila);
             entregan.add(quien);
         }
         d.put("filas", filas);
+        // Como en el formato FA-04-02-05: sede origen y sede destino
+        String sedeOrigen = sedesOrigen.isEmpty() ? sede : sedesOrigen.size() == 1 ? sedesOrigen.iterator().next() : "Varias (ver tabla)";
+        d.put("sedeOrigen", sedeOrigen);
+        d.put("sedeDestino", sede);
+        d.put("sede", sede);
 
         String recibe = primero.getResponsableArea() != null ? primero.getResponsableArea().getNombreCompleto()
                 : primero.getUsuarioDirecto() != null ? primero.getUsuarioDirecto().getNombreCompleto() : "";
@@ -149,8 +149,7 @@ public class DocumentoFormatoService {
         if (solicitud != null && solicitud.getMotivoResolucion() != null && !solicitud.getMotivoResolucion().isBlank())
             obs.add("Comentario del administrador: " + solicitud.getMotivoResolucion().trim());
         d.put("observaciones", String.join("\n", obs));
-        d.put("solicito", nombre(solicitante));
-        d.put("autorizo", nombre(autorizo));
+        ponerFirmantes(d, solicitante, autorizo);
 
         Documento doc = new Documento();
         doc.setTipo("TRANSFERENCIA");
@@ -163,7 +162,7 @@ public class DocumentoFormatoService {
         doc.setIdUsuarioAutorizo(autorizo != null ? autorizo.getIdUsuario() : null);
         doc.setDatos(d);
         documentoRepository.saveAndFlush(doc);
-        String folio = "T-" + String.valueOf(fecha.getYear()).substring(2) + "-" + String.format("%04d", doc.getIdDocumento());
+        String folio = siguienteFolio("TRANSFERENCIA", sedeDestino);
         doc.setFolio(folio);
         Map<String, Object> conFolio = new LinkedHashMap<>(d);
         conFolio.put("folio", folio);
@@ -280,6 +279,18 @@ public class DocumentoFormatoService {
             }
         }
         d.put("firmas", firmas);
+        // Nombre y cargo de quien solicitó / autorizó, y observaciones: los ajusta el administrador o el revisor
+        Alcance a = alcance();
+        if (a.todos() || !a.sedes().isEmpty()) {
+            if (datos != null && datos.get("personas") instanceof Map<?, ?> ps) {
+                for (String lugar : List.of("solicito", "autorizo")) {
+                    if (!(ps.get(lugar) instanceof Map<?, ?> p)) continue;
+                    if (p.containsKey("nombre")) d.put(lugar, limitar(p.get("nombre"), 120));
+                    if (p.containsKey("cargo")) d.put(lugar + "Cargo", limitar(p.get("cargo"), 120));
+                }
+            }
+            if (datos != null && datos.containsKey("observaciones")) d.put("observaciones", limitar(datos.get("observaciones"), 1500));
+        }
         doc.setDatos(d);
         documentoRepository.save(doc);
         Map<String, Object> r = resumen(doc);
@@ -382,6 +393,55 @@ public class DocumentoFormatoService {
     }
 
     // ---------- Utilidades ----------
+
+    // Renglón de la tabla como en el formato en papel: descripción (artículo y características) y modelo/serie
+    private static Map<String, Object> filaBien(Bien b) {
+        Map<String, Object> fila = new LinkedHashMap<>();
+        fila.put("inventario", texto(b.getClave()));
+        fila.put("descripcion", unir(" ", b.getArticulo(), b.getCaracteristicas()));
+        String ms = unir(" / ", b.getMarca() != null ? b.getMarca().getNombreMarca() : null, b.getModelo(), b.getNumeroSerie());
+        fila.put("modeloSerie", ms.isBlank() ? "SIN MODELO" : ms);
+        fila.put("piezas", b.getCantidadPiezas() != null ? b.getCantidadPiezas() : 1);
+        fila.put("estado", texto(b.getEstadoFisico()));
+        return fila;
+    }
+
+    // Solicitó y autorizó con su cargo; validó siempre el Jefe de Recursos Materiales
+    private static void ponerFirmantes(Map<String, Object> d, Usuario solicitante, Usuario autorizo) {
+        d.put("solicito", nombre(solicitante));
+        d.put("solicitoCargo", cargo(solicitante));
+        d.put("autorizo", nombre(autorizo));
+        d.put("autorizoCargo", cargo(autorizo));
+        d.put("valido", VALIDO_NOMBRE);
+        d.put("validoCargo", VALIDO_CARGO);
+    }
+
+    private static String cargo(Usuario u) {
+        if (u == null || u.getPersona() == null || u.getPersona().getPuesto() == null) return "";
+        return texto(u.getPersona().getPuesto().getNombrePuesto());
+    }
+
+    // Prefijo de la sede (CE) + consecutivo de 4 dígitos, propio de cada tipo de formato en cada sede
+    private String siguienteFolio(String tipo, Sede sede) {
+        String prefijo = sede != null && sede.getPrefijoClave() != null && !sede.getPrefijoClave().isBlank()
+                ? sede.getPrefijoClave().trim().toUpperCase(new Locale("es", "MX")) : "DZ";
+        List<Documento> previos = sede != null && sede.getIdSede() != null
+                ? documentoRepository.findByTipoAndIdSede(tipo, sede.getIdSede())
+                : documentoRepository.findByTipoOrderByIdDocumentoDesc(tipo).stream().filter(x -> x.getIdSede() == null).toList();
+        java.util.regex.Pattern patron = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(prefijo) + "(\\d{4,})");
+        int mayor = 0;
+        for (Documento x : previos) {
+            if (x.getFolio() == null) continue;
+            java.util.regex.Matcher m = patron.matcher(x.getFolio().trim().toUpperCase(new Locale("es", "MX")));
+            if (m.matches()) mayor = Math.max(mayor, Integer.parseInt(m.group(1)));
+        }
+        return prefijo + String.format("%04d", mayor + 1);
+    }
+
+    private static String limitar(Object v, int max) {
+        String s = v == null ? "" : String.valueOf(v).trim();
+        return s.length() > max ? s.substring(0, max) : s;
+    }
 
     private static Map<String, Object> campo(String etiqueta, String valor) {
         Map<String, Object> m = new LinkedHashMap<>();

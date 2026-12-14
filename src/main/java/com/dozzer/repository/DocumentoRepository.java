@@ -32,4 +32,7 @@ public interface DocumentoRepository extends JpaRepository<Documento, Long> {
     long countByTipo(String tipo);
 
     boolean existsByFolio(String folio);
+
+    // Para el consecutivo del folio por sede (CE0001, CE0002...)
+    List<Documento> findByTipoAndIdSede(String tipo, Long idSede);
 }

@@ -163,7 +163,7 @@ public class BienServiceImpl implements BienService {
         Bien guardado = bienRepository.saveAndFlush(bien);
         movimientoBienService.registrar(guardado, antes, "EDICION", null, usuario, null);
         Map<String,Object> respuesta = convertirAMap(guardado);
-        if (movimientoBienService.cambioPersona(antes, movimientoBienService.foto(guardado))) {
+        if (movimientoBienService.esTransferencia(antes, movimientoBienService.foto(guardado))) {
             Documento t = documentoFormatoService.registrarTransferencia(List.of(guardado), List.of(antes), null, usuario, usuario, null);
             if (t != null) respuesta.put("idDocumento", t.getIdDocumento());
         }
@@ -215,7 +215,7 @@ public class BienServiceImpl implements BienService {
             asignarDatos(bien, nuevos);
             Bien guardado = bienRepository.saveAndFlush(bien);
             movimientoBienService.registrar(guardado, antes, "MOVIMIENTO", motivo, usuario, null);
-            if (movimientoBienService.cambioPersona(antes, movimientoBienService.foto(guardado))) {
+            if (movimientoBienService.esTransferencia(antes, movimientoBienService.foto(guardado))) {
                 transferidos.add(guardado);
                 fotosAntes.add(antes);
             }
@@ -709,7 +709,7 @@ public class BienServiceImpl implements BienService {
                     ? solicitud.getUsuarioSolicitante().getPersona().getNombreCompleto() : null;
             String nota = quienPidio != null ? "Solicitado por " + quienPidio + (motivoSol != null && !motivoSol.isBlank() ? ": " + motivoSol : "") : motivoSol;
             movimientoBienService.registrar(guardado, antes, "SOLICITUD", nota, usuarioActual(), solicitud.getIdSolicitud());
-            if (movimientoBienService.cambioPersona(antes, movimientoBienService.foto(guardado))) {
+            if (movimientoBienService.esTransferencia(antes, movimientoBienService.foto(guardado))) {
                 documentoFormatoService.registrarTransferencia(List.of(guardado), List.of(antes), motivoSol,
                         solicitud.getUsuarioSolicitante(), usuarioActual(), solicitud);
             }

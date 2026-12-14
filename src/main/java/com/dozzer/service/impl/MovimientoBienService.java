@@ -71,6 +71,12 @@ public class MovimientoBienService {
     }
 
     // Cambió quién tiene el bien (responsable o usuario directo): eso es una transferencia con formato
+    // Transferencia (FA-04-02-05): el bien cambia de sede o de persona
+    public boolean esTransferencia(Foto antes, Foto despues) {
+        return cambioPersona(antes, despues)
+                || (antes != null && despues != null && !Objects.equals(antes.sede(), despues.sede()));
+    }
+
     public boolean cambioPersona(Foto antes, Foto despues) {
         return antes != null && despues != null
                 && (!Objects.equals(antes.responsable(), despues.responsable()) || !Objects.equals(antes.usuario(), despues.usuario()));

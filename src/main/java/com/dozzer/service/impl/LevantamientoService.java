@@ -802,8 +802,8 @@ public class LevantamientoService {
         d.put("totalBienes", filas.size());
         // Huella del contenido: si cambia, la firma deja de valer
         d.put("huella", filas.stream().map(f -> f.get("clave") + "|" + f.get("estado")).collect(Collectors.joining(";")));
-        d.put("recursosNombre", "Juan Carlos Zuno Muñiz");
-        d.put("recursosCargo", "Jefe de recursos materiales");
+        d.put("recursosNombre", DocumentoFormatoService.VALIDO_NOMBRE);
+        d.put("recursosCargo", DocumentoFormatoService.VALIDO_CARGO);
         return d;
     }
 
