@@ -79,7 +79,7 @@ public class DocumentoFormatoService {
             previas.removeIf(String::isBlank);
             for (String o : obs) if (!previas.contains(o)) previas.add(o);
             d.put("observaciones", limitar(String.join("\n", previas), 1500));
-            if (autorizo != null) { d.put("autorizo", nombre(autorizo)); d.put("autorizoCargo", cargo(autorizo)); doc.setIdUsuarioAutorizo(autorizo.getIdUsuario()); }
+            if (solicitud != null && autorizo != null) { d.put("autorizo", nombre(autorizo)); d.put("autorizoCargo", cargo(autorizo)); doc.setIdUsuarioAutorizo(autorizo.getIdUsuario()); }
             doc.setDatos(d);
             return documentoRepository.save(doc);
         }
@@ -104,7 +104,10 @@ public class DocumentoFormatoService {
         detalle.add(campo("Usuario directo", bien.getUsuarioDirecto() != null ? bien.getUsuarioDirecto().getNombreCompleto() : null));
         d.put("detalle", detalle);
         d.put("observaciones", String.join("\n", obs));
-        ponerFirmantes(d, solicitante, autorizo);
+        // Captura directa (sin solicitud): quien captura no es quien solicita ni autoriza; esos nombres
+        // se escriben después en Firmas o a mano en el papel. Validó sigue siendo el Jefe de Recursos Materiales.
+        if (solicitud != null) ponerFirmantes(d, solicitante, autorizo);
+        else ponerFirmantes(d, null, null);
 
         // Correos sugeridos para compartir
         List<Map<String, Object>> contactos = new ArrayList<>();
@@ -121,6 +124,7 @@ public class DocumentoFormatoService {
         doc.setIdSede(idSede);
         doc.setIdUsuarioSolicitante(solicitante != null ? solicitante.getIdUsuario() : null);
         doc.setIdUsuarioAutorizo(autorizo != null ? autorizo.getIdUsuario() : null);
+        doc.setIdSolicitud(solicitud != null ? solicitud.getIdSolicitud() : null);
         doc.setDatos(d);
         return documentoRepository.save(doc);
     }

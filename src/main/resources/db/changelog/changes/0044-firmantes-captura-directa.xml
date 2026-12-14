@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+        http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.31.xsd">
+
+    <!-- En las altas y bajas capturadas directamente (sin solicitud) se había puesto a quien capturó
+         como Solicitó y Autorizó. Se dejan en blanco para escribir a los firmantes reales.
+         Solo en formatos sin firmas; no se borra ningún documento. -->
+    <changeSet id="0044-firmantes-captura-directa" author="dozzer">
+        <sql>
+            UPDATE documentos
+               SET datos = datos || '{"solicito": "", "solicitoCargo": "", "autorizo": "", "autorizoCargo": ""}'::jsonb
+             WHERE tipo IN ('ALTA', 'BAJA')
+               AND id_solicitud IS NULL
+               AND NOT (datos ? 'idSolicitud')
+               AND NOT jsonb_path_exists(datos, '$.filas[*].idSolicitud')
+               AND COALESCE(datos -> 'firmas', '{}'::jsonb) = '{}'::jsonb
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

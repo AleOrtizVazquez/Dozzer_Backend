@@ -48,5 +48,6 @@
  <include file="db/changelog/changes/0041-requisiciones-flujo.xml"/>
  <include file="db/changelog/changes/0042-folio-por-tipo.xml"/>
  <include file="db/changelog/changes/0043-renumerar-formatos.xml"/>
+ <include file="db/changelog/changes/0044-firmantes-captura-directa.xml"/>
 
 </databaseChangeLog>
