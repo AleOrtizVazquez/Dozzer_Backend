@@ -508,13 +508,13 @@ public class DocumentoFormatoService {
         return texto(u.getPersona().getPuesto().getNombrePuesto());
     }
 
-    // Prefijo de la sede (CE) + consecutivo de 4 dígitos, propio de cada tipo de formato en cada sede
+    // Prefijo de la sede (CE) + consecutivo de 4 dígitos, propio de cada tipo de formato y prefijo
     private String siguienteFolio(String tipo, Sede sede) {
         String prefijo = sede != null && sede.getPrefijoClave() != null && !sede.getPrefijoClave().isBlank()
                 ? sede.getPrefijoClave().trim().toUpperCase(new Locale("es", "MX")) : "DZ";
-        List<Documento> previos = sede != null && sede.getIdSede() != null
-                ? documentoRepository.findByTipoAndIdSede(tipo, sede.getIdSede())
-                : documentoRepository.findByTipoOrderByIdDocumentoDesc(tipo).stream().filter(x -> x.getIdSede() == null).toList();
+        // Se revisan todos los formatos del tipo (no solo los de la sede): dos sedes sin prefijo comparten "DZ"
+        // y el folio es único por tipo
+        List<Documento> previos = documentoRepository.findByTipoOrderByIdDocumentoDesc(tipo);
         java.util.regex.Pattern patron = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(prefijo) + "(\\d{4,})");
         int mayor = 0;
         for (Documento x : previos) {
