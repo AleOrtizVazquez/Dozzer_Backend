@@ -107,6 +107,12 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <executions>
+                    <!-- Hora de compilación: /api/salud la muestra para saber si Render ya publicó el último cambio -->
+                    <execution>
+                        <goals><goal>build-info</goal></goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

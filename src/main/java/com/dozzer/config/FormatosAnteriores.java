@@ -15,12 +15,17 @@ public class FormatosAnteriores implements CommandLineRunner {
 
     @Autowired private DocumentoFormatoService documentoFormatoService;
 
+    // Se muestra en /api/salud para comprobar desde fuera que ya corrió
+    public static volatile String estado = "pendiente";
+
     @Override
     public void run(String... args) {
         try {
             int n = documentoFormatoService.actualizarFormatosAnteriores();
             if (n > 0) log.info("Formatos anteriores renumerados: {}", n);
+            estado = n > 0 ? "renumerados " + n : "al corriente";
         } catch (Exception e) {
+            estado = "error: " + e.getClass().getSimpleName();
             // No impide que el sistema arranque; quedan marcados y se reintenta en el siguiente arranque
             log.error("No se pudieron renumerar los formatos anteriores", e);
         }
