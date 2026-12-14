@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+        http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.31.xsd">
+
+    <!-- Los formatos de alta, baja y transferencia que ya existen (de prueba) se renumeran con el folio nuevo
+         (prefijo de la sede + consecutivo). No se borra nada: solo se marcan y al arrancar el sistema
+         (FormatosAnteriores) les asigna el folio y completa sus datos. -->
+    <changeSet id="0043-renumerar-formatos" author="dozzer">
+        <sql>
+            UPDATE documentos
+               SET datos = datos || '{"renumerar": true}'::jsonb
+             WHERE tipo IN ('ALTA', 'BAJA', 'TRANSFERENCIA')
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

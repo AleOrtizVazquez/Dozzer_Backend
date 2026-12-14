@@ -91,8 +91,9 @@ public class BienController {
  @DeleteMapping("/{id}")
  @PreAuthorize("hasRole('ADMIN') or hasAuthority('BIENES_ELIMINAR')")
  public Map<String, Object> eliminarBien(@PathVariable Long id,
-                                         @RequestParam(required = false) String motivo) {
-  return bienService.eliminarBien(id, motivo);
+                                         @RequestParam(required = false) String motivo,
+                                         @RequestParam(required = false) String lote) {
+  return bienService.eliminarBien(id, motivo, lote);
  }
 
  // Importar bienes desde Excel

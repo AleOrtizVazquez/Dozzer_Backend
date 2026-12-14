@@ -23,6 +23,9 @@ public interface BienService {
     // Baja con el motivo (dañado, extraviado, obsoleto…)
     Map<String, Object> eliminarBien(Long idBien, String motivo);
 
+    // Baja que forma parte de una operación de varios bienes (mismo lote = mismo formato)
+    Map<String, Object> eliminarBien(Long idBien, String motivo, String lote);
+
     Map<String,Object> importarBienes(List<Map<String,Object>> filas);
 
     // Mover / reasignar uno o varios bienes (ubicación, responsable, usuario directo)

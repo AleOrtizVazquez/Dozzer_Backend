@@ -32,17 +32,27 @@ public class DocumentoFormatoService {
     @Autowired private DocumentoRepository documentoRepository;
     @Autowired private UsuarioRepository usuarioRepository;
     @Autowired private com.dozzer.repository.SedeRepository sedeRepository;
+    @Autowired private com.dozzer.repository.BienRepository bienRepository;
+    @Autowired private com.dozzer.repository.SolicitudBienRepository solicitudBienRepository;
     // Para armar al momento el borrador del acta de cierre (se carga perezoso: evita el ciclo)
     @Autowired @org.springframework.context.annotation.Lazy private LevantamientoService levantamientoService;
 
     // ---------- Registro ----------
 
-    // Alta / Baja: como en el formato en papel, varios bienes van en un mismo formato.
-    // Cada bien se agrega al formato ABIERTO (borrador) del mismo tipo, sede y solicitante; el folio se asigna al cerrarlo.
     public Documento registrar(String tipo, Bien bien, SolicitudBien solicitud,
                                Usuario solicitante, Usuario autorizo, String observacionesExtra) {
+        return registrar(tipo, bien, solicitud, solicitante, autorizo, observacionesExtra, null);
+    }
+
+    // Alta / Baja: como en el formato en papel, una operación = un formato con uno o varios bienes.
+    // Los bienes que se registran juntos traen el mismo "lote": el primero crea el formato con su folio
+    // y los siguientes se agregan a ese mismo formato. Sin lote, el formato es de un solo bien.
+    public Documento registrar(String tipo, Bien bien, SolicitudBien solicitud,
+                               Usuario solicitante, Usuario autorizo, String observacionesExtra, String lote) {
         Sede sedeBien = bien.getUbicacion() != null ? bien.getUbicacion().getSede() : null;
         Long idSede = sedeBien != null ? sedeBien.getIdSede() : solicitud != null ? solicitud.getIdSede() : null;
+        if (sedeBien == null && idSede != null) sedeBien = sedeRepository.findById(idSede).orElse(null);
+        String lt = limpiarLote(lote);
         String sede = sedeBien != null ? texto(sedeBien.getNombreSede()) : "";
 
         Map<String, Object> fila = filaBien(bien);
@@ -56,7 +66,7 @@ public class DocumentoFormatoService {
             obs.add(texto(bien.getClave()) + " · Comentario del administrador: " + solicitud.getMotivoResolucion().trim());
         if (observacionesExtra != null && !observacionesExtra.isBlank()) obs.add(observacionesExtra.trim());
 
-        Optional<Documento> abierto = formatoAbierto(tipo, idSede, solicitante);
+        Optional<Documento> abierto = lt == null ? Optional.empty() : formatoDelLote(tipo, idSede, lt);
         if (abierto.isPresent()) {
             Documento doc = abierto.get();
             Map<String, Object> d = new LinkedHashMap<>(doc.getDatos());
@@ -74,9 +84,11 @@ public class DocumentoFormatoService {
             return documentoRepository.save(doc);
         }
 
+        String folio = siguienteFolio(tipo, sedeBien);
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("tipo", tipo);
-        d.put("folio", "");
+        d.put("folio", folio);
+        if (lt != null) d.put("lote", lt);
         d.put("sede", sede);
         LocalDateTime fecha = solicitud != null && solicitud.getFechaSolicitud() != null
                 ? solicitud.getFechaSolicitud() : LocalDateTime.now();
@@ -104,7 +116,8 @@ public class DocumentoFormatoService {
 
         Documento doc = new Documento();
         doc.setTipo(tipo);
-        doc.setEstado("BORRADOR");
+        doc.setEstado("VIGENTE");
+        doc.setFolio(folio);
         doc.setIdSede(idSede);
         doc.setIdUsuarioSolicitante(solicitante != null ? solicitante.getIdUsuario() : null);
         doc.setIdUsuarioAutorizo(autorizo != null ? autorizo.getIdUsuario() : null);
@@ -112,14 +125,85 @@ public class DocumentoFormatoService {
         return documentoRepository.save(doc);
     }
 
-    // Formato abierto del tipo, sede y solicitante (si hay)
-    private Optional<Documento> formatoAbierto(String tipo, Long idSede, Usuario solicitante) {
-        Long idSol = solicitante != null ? solicitante.getIdUsuario() : null;
+    // ---------- Formatos anteriores (de prueba) ----------
+    // Se ejecuta una sola vez: la migración 0043 marca los formatos de alta, baja y transferencia con "renumerar".
+    // No se borra nada: se les da folio nuevo por sede (CE0001, CE0002…, en orden de fecha) y sus datos
+    // se completan con lo que trae el formato nuevo (fecha corta, cargos, Validó, sede origen/destino).
+    public int actualizarFormatosAnteriores() {
+        List<Documento> marcados = new ArrayList<>();
+        for (String tipo : List.of("ALTA", "BAJA", "TRANSFERENCIA"))
+            for (Documento x : documentoRepository.findByTipoOrderByIdDocumentoDesc(tipo))
+                if (x.getDatos() != null && Boolean.TRUE.equals(x.getDatos().get("renumerar"))) marcados.add(x);
+        if (marcados.isEmpty()) return 0;
+        // Folio temporal para no chocar con la regla de folio único mientras se renumera
+        for (Documento x : marcados) x.setFolio("TMP-" + x.getIdDocumento());
+        documentoRepository.saveAllAndFlush(marcados);
+
+        marcados.sort(Comparator.comparing(Documento::getFechaCreacion, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(Documento::getIdDocumento));
+        Map<String, Integer> consecutivo = new HashMap<>();
+        Map<Long, Sede> sedes = new HashMap<>();
+        for (Documento x : marcados) {
+            Sede sede = x.getIdSede() == null ? null : sedes.computeIfAbsent(x.getIdSede(), id -> sedeRepository.findById(id).orElse(null));
+            String prefijo = sede != null && sede.getPrefijoClave() != null && !sede.getPrefijoClave().isBlank()
+                    ? sede.getPrefijoClave().trim().toUpperCase(new Locale("es", "MX")) : "DZ";
+            int n = consecutivo.merge(x.getTipo() + "|" + prefijo, 1, Integer::sum);
+            String folio = prefijo + String.format("%04d", n);
+
+            Map<String, Object> d = new LinkedHashMap<>(x.getDatos());
+            d.remove("renumerar");
+            d.put("folio", folio);
+            if (sede != null && texto((String) d.get("sede")).isBlank()) d.put("sede", texto(sede.getNombreSede()));
+            // Fecha como en el papel: 15-06-2026 (la de la solicitud si la hubo)
+            SolicitudBien sol = x.getIdSolicitud() == null ? null : solicitudBienRepository.findById(x.getIdSolicitud()).orElse(null);
+            LocalDateTime fecha = sol != null && sol.getFechaSolicitud() != null ? sol.getFechaSolicitud() : x.getFechaCreacion();
+            if (fecha != null && !String.valueOf(d.get("fecha")).matches("\\d{2}-\\d{2}-\\d{4}")) d.put("fecha", fecha.format(FECHA_CORTA));
+            // Renglón del bien con las columnas del formato en papel
+            List<Map<String, Object>> filas = filasDe(d);
+            if (!"TRANSFERENCIA".equals(x.getTipo()) && filas.size() <= 1 && x.getIdBien() != null) {
+                Bien b = bienRepository.findById(x.getIdBien()).orElse(null);
+                if (b != null) {
+                    Map<String, Object> fila = filaBien(b);
+                    fila.put("idBien", b.getIdBien());
+                    if (x.getIdSolicitud() != null) fila.put("idSolicitud", x.getIdSolicitud());
+                    if (!filas.isEmpty() && Boolean.TRUE.equals(filas.get(0).get("anulado"))) fila.put("anulado", true);
+                    d.put("filas", new ArrayList<>(List.of(fila)));
+                }
+            }
+            // Firmantes con cargo; Validó siempre el Jefe de Recursos Materiales
+            Usuario sol2 = x.getIdUsuarioSolicitante() == null ? null : usuarioRepository.findById(x.getIdUsuarioSolicitante()).orElse(null);
+            Usuario aut = x.getIdUsuarioAutorizo() == null ? null : usuarioRepository.findById(x.getIdUsuarioAutorizo()).orElse(null);
+            if (texto((String) d.get("solicitoCargo")).isBlank()) d.put("solicitoCargo", cargo(sol2));
+            if (texto((String) d.get("autorizoCargo")).isBlank()) d.put("autorizoCargo", cargo(aut));
+            d.putIfAbsent("valido", VALIDO_NOMBRE);
+            d.putIfAbsent("validoCargo", VALIDO_CARGO);
+            if ("TRANSFERENCIA".equals(x.getTipo())) {
+                d.putIfAbsent("sedeDestino", d.get("sede"));
+                d.putIfAbsent("sedeOrigen", d.get("sede"));
+            }
+            if ("BORRADOR".equals(x.getEstado())) x.setEstado(filas.isEmpty() ? "ANULADO" : "VIGENTE");
+            x.setFolio(folio);
+            x.setDatos(d);
+        }
+        documentoRepository.saveAllAndFlush(marcados);
+        return marcados.size();
+    }
+
+    // Formato de la misma operación (mismo tipo, sede y lote) que siga vigente
+    private Optional<Documento> formatoDelLote(String tipo, Long idSede, String lote) {
         List<Documento> docs = idSede != null ? documentoRepository.findByTipoAndIdSede(tipo, idSede)
                 : documentoRepository.findByTipoOrderByIdDocumentoDesc(tipo).stream().filter(x -> x.getIdSede() == null).toList();
         return docs.stream()
-                .filter(x -> "BORRADOR".equals(x.getEstado()) && Objects.equals(idSol, x.getIdUsuarioSolicitante()))
+                .filter(x -> !"ANULADO".equals(x.getEstado()) && x.getDatos() != null && lote.equals(x.getDatos().get("lote"))
+                        && !(x.getDatos().get("firmas") instanceof Map<?, ?> f && !f.isEmpty()))   // ya firmado: no se le agregan bienes
                 .max(Comparator.comparing(Documento::getIdDocumento));
+    }
+
+    // El lote lo genera la pantalla; solo se aceptan letras, números y guiones
+    public static String limpiarLote(Object lote) {
+        if (lote == null) return null;
+        String t = String.valueOf(lote).trim();
+        return t.matches("[A-Za-z0-9-]{6,40}") ? t : null;
     }
 
     // Cerrar el formato abierto: recibe su folio (CE0001) y ya se puede firmar

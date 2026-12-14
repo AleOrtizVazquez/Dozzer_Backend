@@ -82,8 +82,9 @@ public class SolicitudBienWorkflowService {
         // Formato de alta/baja registrado automáticamente al autorizar
         String tipo = solicitud.getTipoOperacion();
         if (aprobar && ("ALTA".equals(tipo) || "BAJA".equals(tipo)) && solicitud.getBien() != null) {
+            Object lote = solicitud.getDatosPropuestos() != null ? solicitud.getDatosPropuestos().get("lote") : null;
             var doc = documentoFormatoService.registrar(tipo, solicitud.getBien(), solicitud,
-                    solicitud.getUsuarioSolicitante(), revisor, null);
+                    solicitud.getUsuarioSolicitante(), revisor, null, DocumentoFormatoService.limpiarLote(lote));
             respuesta.put("idDocumento", doc.getIdDocumento());
         }
         return respuesta;

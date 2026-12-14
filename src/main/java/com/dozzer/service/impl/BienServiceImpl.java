@@ -139,8 +139,10 @@ public class BienServiceImpl implements BienService {
         Map<String,Object> respuesta = convertirAMap(bienRepository.findById(guardado.getIdBien()).orElse(guardado));
         // Formato de alta registrado automáticamente
         Documento doc = documentoFormatoService.registrar("ALTA", guardado, null, usuario, usuario,
-                "Alta registrada directamente por el administrador.");
+                "Alta registrada directamente por el administrador.", DocumentoFormatoService.limpiarLote(datos.get("lote")));
         respuesta.put("idDocumento", doc.getIdDocumento());
+        respuesta.put("folio", doc.getFolio());
+        respuesta.put("bienesEnFormato", doc.getDatos() != null && doc.getDatos().get("filas") instanceof List<?> fl ? fl.size() : 1);
         return respuesta;
     }
 
@@ -433,6 +435,12 @@ public class BienServiceImpl implements BienService {
 
     @Override
     public Map<String,Object> eliminarBien(Long idBien, String motivo) {
+        return eliminarBien(idBien, motivo, null);
+    }
+
+    @Override
+    public Map<String,Object> eliminarBien(Long idBien, String motivo, String lote) {
+        String lt = DocumentoFormatoService.limpiarLote(lote);
         String motivoBaja = motivo == null || motivo.isBlank() ? null
                 : (motivo.trim().length() > 500 ? motivo.trim().substring(0, 500) : motivo.trim());
         Usuario usuario = usuarioActual();
@@ -442,18 +450,21 @@ public class BienServiceImpl implements BienService {
         if (!esAdmin(usuario) && requiereAutorizacion("BAJA")) {
             Map<String,Object> datosBaja = new HashMap<>();
             if (motivoBaja != null) datosBaja.put("motivoSolicitud", motivoBaja);
+            if (lt != null) datosBaja.put("lote", lt);
             return registrarSolicitud("BAJA", bien, datosBaja, usuario, idSede);
         }
         bien.setActivo(false);
         bienRepository.save(bien);
         // Formato de baja registrado automáticamente
         Documento doc = documentoFormatoService.registrar("BAJA", bien, null, usuario, usuario,
-                "Baja registrada directamente por el administrador." + (motivoBaja != null ? " Motivo: " + motivoBaja : ""));
+                "Baja registrada directamente por el administrador." + (motivoBaja != null ? " " + (bien.getClave() != null ? bien.getClave() + " · " : "") + "Motivo: " + motivoBaja : ""), lt);
         Map<String,Object> respuesta = new HashMap<>();
         respuesta.put("success",true);
         respuesta.put("message","Bien eliminado correctamente");
         respuesta.put("idBien",idBien);
         respuesta.put("idDocumento", doc.getIdDocumento());
+        respuesta.put("folio", doc.getFolio());
+        respuesta.put("bienesEnFormato", doc.getDatos() != null && doc.getDatos().get("filas") instanceof List<?> fl ? fl.size() : 1);
         return respuesta;
     }
 
