@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="
+        http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.31.xsd">
+
+    <!-- Folio como en los formatos en papel: CE0001 de alta y CE0001 de baja son documentos distintos.
+         El folio deja de ser único en toda la tabla y pasa a ser único por tipo de formato. -->
+    <changeSet id="0042-folio-por-tipo" author="dozzer">
+        <dropUniqueConstraint tableName="documentos" constraintName="uk_documentos_folio"/>
+        <addUniqueConstraint tableName="documentos" columnNames="tipo, folio" constraintName="uk_documentos_tipo_folio"/>
+    </changeSet>
+
+</databaseChangeLog>

@@ -41,4 +41,11 @@ public class DocumentoController {
     public Map<String, Object> firmar(@PathVariable Long idDocumento, @RequestBody Map<String, Object> datos) {
         return documentoFormatoService.firmarFormato(idDocumento, datos);
     }
+
+    // Cierra el formato abierto de alta o baja: recibe su folio y queda listo para firmar
+    @PostMapping("/{idDocumento:\\d+}/cerrar")
+    @PreAuthorize("hasRole('ADMIN') or hasAuthority('SOLICITUDES_AUTORIZAR')")
+    public Map<String, Object> cerrar(@PathVariable Long idDocumento) {
+        return documentoFormatoService.cerrarFormato(idDocumento);
+    }
 }

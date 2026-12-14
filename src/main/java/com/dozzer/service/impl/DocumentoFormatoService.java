@@ -31,24 +31,57 @@ public class DocumentoFormatoService {
 
     @Autowired private DocumentoRepository documentoRepository;
     @Autowired private UsuarioRepository usuarioRepository;
+    @Autowired private com.dozzer.repository.SedeRepository sedeRepository;
     // Para armar al momento el borrador del acta de cierre (se carga perezoso: evita el ciclo)
     @Autowired @org.springframework.context.annotation.Lazy private LevantamientoService levantamientoService;
 
     // ---------- Registro ----------
 
+    // Alta / Baja: como en el formato en papel, varios bienes van en un mismo formato.
+    // Cada bien se agrega al formato ABIERTO (borrador) del mismo tipo, sede y solicitante; el folio se asigna al cerrarlo.
     public Documento registrar(String tipo, Bien bien, SolicitudBien solicitud,
                                Usuario solicitante, Usuario autorizo, String observacionesExtra) {
+        Sede sedeBien = bien.getUbicacion() != null ? bien.getUbicacion().getSede() : null;
+        Long idSede = sedeBien != null ? sedeBien.getIdSede() : solicitud != null ? solicitud.getIdSede() : null;
+        String sede = sedeBien != null ? texto(sedeBien.getNombreSede()) : "";
+
+        Map<String, Object> fila = filaBien(bien);
+        fila.put("idBien", bien.getIdBien());
+        if (solicitud != null) fila.put("idSolicitud", solicitud.getIdSolicitud());
+
+        List<String> obs = new ArrayList<>();
+        if (solicitud != null && solicitud.getMotivoSolicitud() != null && !solicitud.getMotivoSolicitud().isBlank())
+            obs.add(texto(bien.getClave()) + " · Motivo: " + solicitud.getMotivoSolicitud().trim());
+        if (solicitud != null && solicitud.getMotivoResolucion() != null && !solicitud.getMotivoResolucion().isBlank())
+            obs.add(texto(bien.getClave()) + " · Comentario del administrador: " + solicitud.getMotivoResolucion().trim());
+        if (observacionesExtra != null && !observacionesExtra.isBlank()) obs.add(observacionesExtra.trim());
+
+        Optional<Documento> abierto = formatoAbierto(tipo, idSede, solicitante);
+        if (abierto.isPresent()) {
+            Documento doc = abierto.get();
+            Map<String, Object> d = new LinkedHashMap<>(doc.getDatos());
+            List<Map<String, Object>> filas = filasDe(d);
+            filas.removeIf(f -> bien.getIdBien() != null && bien.getIdBien().equals(numero(f.get("idBien"))));
+            filas.add(fila);
+            d.put("filas", filas);
+            d.remove("detalle");   // la ficha del bien solo va cuando el formato es de uno solo
+            List<String> previas = new ArrayList<>(Arrays.asList(texto((String) d.get("observaciones")).split("\n")));
+            previas.removeIf(String::isBlank);
+            for (String o : obs) if (!previas.contains(o)) previas.add(o);
+            d.put("observaciones", limitar(String.join("\n", previas), 1500));
+            if (autorizo != null) { d.put("autorizo", nombre(autorizo)); d.put("autorizoCargo", cargo(autorizo)); doc.setIdUsuarioAutorizo(autorizo.getIdUsuario()); }
+            doc.setDatos(d);
+            return documentoRepository.save(doc);
+        }
+
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("tipo", tipo);
         d.put("folio", "");
-        Sede sedeBien = bien.getUbicacion() != null ? bien.getUbicacion().getSede() : null;
-        String sede = sedeBien != null ? texto(sedeBien.getNombreSede()) : "";
         d.put("sede", sede);
         LocalDateTime fecha = solicitud != null && solicitud.getFechaSolicitud() != null
                 ? solicitud.getFechaSolicitud() : LocalDateTime.now();
         d.put("fecha", fecha.format(FECHA_CORTA));
-
-        d.put("filas", List.of(filaBien(bien)));
+        d.put("filas", new ArrayList<>(List.of(fila)));
 
         List<Map<String, Object>> detalle = new ArrayList<>();
         detalle.add(campo("Clasificación", bien.getClasificacion() != null ? bien.getClasificacion().getNombre() : null));
@@ -58,15 +91,7 @@ public class DocumentoFormatoService {
         detalle.add(campo("Piezas", String.valueOf(bien.getCantidadPiezas() != null ? bien.getCantidadPiezas() : 1)));
         detalle.add(campo("Usuario directo", bien.getUsuarioDirecto() != null ? bien.getUsuarioDirecto().getNombreCompleto() : null));
         d.put("detalle", detalle);
-
-        List<String> obs = new ArrayList<>();
-        if (solicitud != null && solicitud.getMotivoSolicitud() != null && !solicitud.getMotivoSolicitud().isBlank())
-            obs.add("Motivo: " + solicitud.getMotivoSolicitud().trim());
-        if (solicitud != null && solicitud.getMotivoResolucion() != null && !solicitud.getMotivoResolucion().isBlank())
-            obs.add("Comentario del administrador: " + solicitud.getMotivoResolucion().trim());
-        if (observacionesExtra != null && !observacionesExtra.isBlank()) obs.add(observacionesExtra);
         d.put("observaciones", String.join("\n", obs));
-
         ponerFirmantes(d, solicitante, autorizo);
 
         // Correos sugeridos para compartir
@@ -79,23 +104,63 @@ public class DocumentoFormatoService {
 
         Documento doc = new Documento();
         doc.setTipo(tipo);
-        doc.setEstado("VIGENTE");
-        doc.setIdSede(bien.getUbicacion() != null && bien.getUbicacion().getSede() != null ? bien.getUbicacion().getSede().getIdSede()
-                : solicitud != null ? solicitud.getIdSede() : null);
-        doc.setIdBien(bien.getIdBien());
-        doc.setIdSolicitud(solicitud != null ? solicitud.getIdSolicitud() : null);
+        doc.setEstado("BORRADOR");
+        doc.setIdSede(idSede);
         doc.setIdUsuarioSolicitante(solicitante != null ? solicitante.getIdUsuario() : null);
         doc.setIdUsuarioAutorizo(autorizo != null ? autorizo.getIdUsuario() : null);
         doc.setDatos(d);
-        documentoRepository.saveAndFlush(doc);
-
-        // Folio como en el formato en papel: prefijo de la sede + consecutivo del tipo en esa sede (CE0001)
-        String folio = siguienteFolio(tipo, sedeBien);
-        doc.setFolio(folio);
-        Map<String, Object> conFolio = new LinkedHashMap<>(d);
-        conFolio.put("folio", folio);
-        doc.setDatos(conFolio);
         return documentoRepository.save(doc);
+    }
+
+    // Formato abierto del tipo, sede y solicitante (si hay)
+    private Optional<Documento> formatoAbierto(String tipo, Long idSede, Usuario solicitante) {
+        Long idSol = solicitante != null ? solicitante.getIdUsuario() : null;
+        List<Documento> docs = idSede != null ? documentoRepository.findByTipoAndIdSede(tipo, idSede)
+                : documentoRepository.findByTipoOrderByIdDocumentoDesc(tipo).stream().filter(x -> x.getIdSede() == null).toList();
+        return docs.stream()
+                .filter(x -> "BORRADOR".equals(x.getEstado()) && Objects.equals(idSol, x.getIdUsuarioSolicitante()))
+                .max(Comparator.comparing(Documento::getIdDocumento));
+    }
+
+    // Cerrar el formato abierto: recibe su folio (CE0001) y ya se puede firmar
+    public Map<String, Object> cerrarFormato(Long idDocumento) {
+        Documento doc = documentoRepository.findById(idDocumento)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Documento no encontrado"));
+        if (!puedeVer(doc)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No tienes acceso a este documento");
+        if (!"ALTA".equals(doc.getTipo()) && !"BAJA".equals(doc.getTipo()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Solo los formatos de alta y baja se cierran");
+        if (!"BORRADOR".equals(doc.getEstado())) throw new ResponseStatusException(HttpStatus.CONFLICT, "Este formato ya está cerrado");
+        Map<String, Object> d = new LinkedHashMap<>(doc.getDatos());
+        if (filasDe(d).isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "El formato no tiene bienes");
+        Sede sede = null;
+        if (doc.getIdSede() != null) sede = sedeRepository.findById(doc.getIdSede()).orElse(null);
+        String folio = siguienteFolio(doc.getTipo(), sede);
+        doc.setFolio(folio);
+        doc.setEstado("VIGENTE");
+        d.put("folio", folio);
+        doc.setDatos(d);
+        documentoRepository.save(doc);
+        Map<String, Object> r = resumen(doc);
+        r.put("datos", d);
+        return r;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> filasDe(Map<String, Object> d) {
+        List<Map<String, Object>> filas = new ArrayList<>();
+        if (d.get("filas") instanceof List<?> l) for (Object o : l) if (o instanceof Map<?, ?> m) filas.add(new LinkedHashMap<>((Map<String, Object>) m));
+        return filas;
+    }
+
+    private static Long numero(Object v) {
+        if (v == null) return null;
+        try { return Long.valueOf(String.valueOf(v)); } catch (NumberFormatException e) { return null; }
+    }
+
+    // ¿El formato incluye este bien o esta solicitud? (formatos de varios bienes)
+    private static boolean incluye(Documento doc, String campo, Long valor) {
+        if (valor == null || doc.getDatos() == null) return false;
+        return filasDe(doc.getDatos()).stream().anyMatch(f -> valor.equals(numero(f.get(campo))));
     }
 
     // Transferencia: el bien (o varios) pasa a otra persona. Uno solo por movimiento, con todos los bienes.
@@ -200,11 +265,30 @@ public class DocumentoFormatoService {
     }
 
     // Al revocar una autorización, su documento queda anulado (no se borra)
+    // En un formato de varios bienes: si sigue abierto, el bien se quita; si ya se cerró, su renglón queda anulado
+    // (y el formato completo, si ya no le queda ningún bien vigente).
     public void anularPorSolicitud(Long idSolicitud) {
         documentoRepository.findByIdSolicitud(idSolicitud).forEach(doc -> {
             doc.setEstado("ANULADO");
             documentoRepository.save(doc);
         });
+        for (String tipo : List.of("ALTA", "BAJA")) {
+            for (Documento doc : documentoRepository.findByTipoOrderByIdDocumentoDesc(tipo)) {
+                if ("ANULADO".equals(doc.getEstado()) || !incluye(doc, "idSolicitud", idSolicitud)) continue;
+                Map<String, Object> d = new LinkedHashMap<>(doc.getDatos());
+                List<Map<String, Object>> filas = filasDe(d);
+                if ("BORRADOR".equals(doc.getEstado())) {
+                    filas.removeIf(f -> idSolicitud.equals(numero(f.get("idSolicitud"))));
+                    if (filas.isEmpty()) { documentoRepository.delete(doc); continue; }
+                } else {
+                    filas.forEach(f -> { if (idSolicitud.equals(numero(f.get("idSolicitud")))) f.put("anulado", true); });
+                    if (filas.stream().allMatch(f -> Boolean.TRUE.equals(f.get("anulado")))) doc.setEstado("ANULADO");
+                }
+                d.put("filas", filas);
+                doc.setDatos(d);
+                documentoRepository.save(doc);
+            }
+        }
     }
 
     // ---------- Consulta con alcance ----------
@@ -218,8 +302,8 @@ public class DocumentoFormatoService {
                         || requisicionAutorizada(doc))
                 .filter(doc -> tipo == null || tipo.isBlank() || tipo.equalsIgnoreCase(doc.getTipo())
                         || ("ACTAS".equalsIgnoreCase(tipo) && doc.getTipo() != null && doc.getTipo().startsWith("ACTA")))
-                .filter(doc -> idSolicitud == null || idSolicitud.equals(doc.getIdSolicitud()))
-                .filter(doc -> idBien == null || idBien.equals(doc.getIdBien()))
+                .filter(doc -> idSolicitud == null || idSolicitud.equals(doc.getIdSolicitud()) || incluye(doc, "idSolicitud", idSolicitud))
+                .filter(doc -> idBien == null || idBien.equals(doc.getIdBien()) || incluye(doc, "idBien", idBien))
                 .map(this::resumen)
                 .toList();
     }
@@ -267,6 +351,8 @@ public class DocumentoFormatoService {
         if (!"ALTA".equals(doc.getTipo()) && !"BAJA".equals(doc.getTipo()) && !"TRANSFERENCIA".equals(doc.getTipo()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Solo los formatos de alta y baja se firman aquí");
         if ("ANULADO".equals(doc.getEstado())) throw new ResponseStatusException(HttpStatus.CONFLICT, "El formato está anulado");
+        if ("BORRADOR".equals(doc.getEstado()) && datos != null && datos.get("firmas") instanceof Map<?, ?> fm && !fm.isEmpty())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Primero cierra el formato (asigna su folio) y después se firma");
         Map<String, Object> d = new LinkedHashMap<>(doc.getDatos() == null ? Map.of() : doc.getDatos());
         Map<String, Object> firmas = new LinkedHashMap<>();
         if (d.get("firmas") instanceof Map<?, ?> previas) previas.forEach((k, v) -> firmas.put(String.valueOf(k), v));
@@ -387,7 +473,8 @@ public class DocumentoFormatoService {
         Object filas = d.get("filas");
         if (filas instanceof List<?> l && !l.isEmpty() && l.get(0) instanceof Map<?, ?> f) {
             r.put("clave", f.get("inventario"));
-            r.put("descripcion", f.get("descripcion"));
+            r.put("descripcion", l.size() == 1 ? f.get("descripcion") : f.get("descripcion") + " y " + (l.size() - 1) + " bienes más");
+            r.put("totalBienes", l.size());
         }
         return r;
     }

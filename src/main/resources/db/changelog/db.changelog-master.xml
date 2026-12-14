@@ -46,5 +46,6 @@
  <include file="db/changelog/changes/0039-vehiculos-etiquetado.xml"/>
  <include file="db/changelog/changes/0040-vehiculos-limpieza.xml"/>
  <include file="db/changelog/changes/0041-requisiciones-flujo.xml"/>
+ <include file="db/changelog/changes/0042-folio-por-tipo.xml"/>
 
 </databaseChangeLog>

@@ -26,7 +26,7 @@ public class Documento {
     @Column(name = "tipo", nullable = false, length = 20)
     private String tipo;
 
-    @Column(name = "folio", length = 30, unique = true)
+    @Column(name = "folio", length = 30)
     private String folio;
 
     // VIGENTE, ANULADO (se revocó la autorización), BORRADOR (inventario en curso) o HISTORICO (resguardo reemplazado)
