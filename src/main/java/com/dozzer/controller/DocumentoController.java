@@ -35,6 +35,13 @@ public class DocumentoController {
         return documentoFormatoService.obtener(idDocumento);
     }
 
+    // Elimina un formato de alta/baja, un acta de inventario o una transferencia (solo administrador)
+    @DeleteMapping("/{idDocumento:\\d+}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public void eliminar(@PathVariable Long idDocumento) {
+        documentoFormatoService.eliminar(idDocumento);
+    }
+
     // Firmas dibujadas en el celular para el formato de alta o baja (Solicitó, Autorizó, Validó)
     @PostMapping("/{idDocumento:\\d+}/firmas")
     @PreAuthorize("hasRole('ADMIN')")

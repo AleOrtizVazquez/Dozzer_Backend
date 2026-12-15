@@ -34,6 +34,7 @@ public class DocumentoFormatoService {
     @Autowired private com.dozzer.repository.SedeRepository sedeRepository;
     @Autowired private com.dozzer.repository.BienRepository bienRepository;
     @Autowired private com.dozzer.repository.SolicitudBienRepository solicitudBienRepository;
+    @Autowired private com.dozzer.repository.LevantamientoRepository levantamientoRepository;
     // Para armar al momento el borrador del acta de cierre (se carga perezoso: evita el ciclo)
     @Autowired @org.springframework.context.annotation.Lazy private LevantamientoService levantamientoService;
 
@@ -377,6 +378,24 @@ public class DocumentoFormatoService {
                 documentoRepository.save(doc);
             }
         }
+    }
+
+    // Tipos que el administrador puede eliminar desde la vista Documentos
+    private static final Set<String> ELIMINABLES = Set.of("ALTA", "BAJA", "ACTA_INICIO", "ACTA_CIERRE", "TRANSFERENCIA");
+
+    // Borra el documento definitivamente. Si es un acta, el levantamiento deja de apuntar a ella.
+    public void eliminar(Long idDocumento) {
+        Documento doc = documentoRepository.findById(idDocumento)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Documento no encontrado"));
+        if (!puedeVer(doc)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No tienes acceso a este documento");
+        if (!ELIMINABLES.contains(doc.getTipo()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Este tipo de documento no se puede eliminar aquí");
+        for (Levantamiento l : levantamientoRepository.findByIdDocumentoInicioOrIdDocumentoCierre(idDocumento, idDocumento)) {
+            if (idDocumento.equals(l.getIdDocumentoInicio())) l.setIdDocumentoInicio(null);
+            if (idDocumento.equals(l.getIdDocumentoCierre())) l.setIdDocumentoCierre(null);
+            levantamientoRepository.save(l);
+        }
+        documentoRepository.delete(doc);
     }
 
     // ---------- Consulta con alcance ----------
