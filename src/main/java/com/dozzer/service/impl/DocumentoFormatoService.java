@@ -29,12 +29,23 @@ public class DocumentoFormatoService {
     public static final String VALIDO_NOMBRE = "Juan Carlos Zuno Muñiz";
     public static final String VALIDO_CARGO = "Jefe de Recursos Materiales";
 
+    // Quién autoriza las altas, bajas y transferencias en cada sede (nombre de la sede sin acentos, en mayúsculas).
+    // Con dos personas se ponen ambas como opción: se apoyan y firma la que esté (la primera queda por omisión).
+    private static final Map<String, List<String>> AUTORIZA_POR_SEDE = Map.of(
+            "ESTADO DE MEXICO", List.of("Ana Karen Martínez Huerta"),
+            "GUADALAJARA", List.of("Yajaira Areni Barba Salinas"),
+            "QUERETARO", List.of("Vanessa Pérez Poot", "Berenice Pájaro Morales"),
+            "CELAYA", List.of(VALIDO_NOMBRE),
+            "RIBERA", List.of(VALIDO_NOMBRE),
+            "SECRETARIA GTO", List.of(VALIDO_NOMBRE));
+
     @Autowired private DocumentoRepository documentoRepository;
     @Autowired private UsuarioRepository usuarioRepository;
     @Autowired private com.dozzer.repository.SedeRepository sedeRepository;
     @Autowired private com.dozzer.repository.BienRepository bienRepository;
     @Autowired private com.dozzer.repository.SolicitudBienRepository solicitudBienRepository;
     @Autowired private com.dozzer.repository.LevantamientoRepository levantamientoRepository;
+    @Autowired private com.dozzer.repository.PersonaRepository personaRepository;
     // Para armar al momento el borrador del acta de cierre (se carga perezoso: evita el ciclo)
     @Autowired @org.springframework.context.annotation.Lazy private LevantamientoService levantamientoService;
 
@@ -80,7 +91,9 @@ public class DocumentoFormatoService {
             previas.removeIf(String::isBlank);
             for (String o : obs) if (!previas.contains(o)) previas.add(o);
             d.put("observaciones", limitar(String.join("\n", previas), 1500));
+            Object autorizaPrevio = d.get("autorizo");
             if (solicitud != null && autorizo != null) { d.put("autorizo", nombre(autorizo)); d.put("autorizoCargo", cargo(autorizo)); doc.setIdUsuarioAutorizo(autorizo.getIdUsuario()); }
+            if (tieneAutorizaDeSede(sedeBien)) { d.put("autorizo", autorizaPrevio); ponerAutorizaDeSede(d, sedeBien); }
             doc.setDatos(d);
             return documentoRepository.save(doc);
         }
@@ -109,6 +122,7 @@ public class DocumentoFormatoService {
         // se escriben después en Firmas o a mano en el papel. Validó sigue siendo el Jefe de Recursos Materiales.
         if (solicitud != null) ponerFirmantes(d, solicitante, autorizo);
         else ponerFirmantes(d, null, null);
+        ponerAutorizaDeSede(d, sedeBien);
 
         // Correos sugeridos para compartir
         List<Map<String, Object>> contactos = new ArrayList<>();
@@ -304,6 +318,7 @@ public class DocumentoFormatoService {
             obs.add("Comentario del administrador: " + solicitud.getMotivoResolucion().trim());
         d.put("observaciones", String.join("\n", obs));
         ponerFirmantes(d, solicitante, autorizo);
+        ponerAutorizaDeSede(d, sedeDestino);
 
         Documento doc = new Documento();
         doc.setTipo("TRANSFERENCIA");
@@ -608,6 +623,47 @@ public class DocumentoFormatoService {
         d.put("autorizoCargo", cargo(autorizo));
         d.put("valido", VALIDO_NOMBRE);
         d.put("validoCargo", VALIDO_CARGO);
+    }
+
+    // Autorizó: la persona designada de la sede, con el cargo que tiene en el catálogo de personas.
+    // Si la sede no tiene designada, se queda como estaba (quien autorizó en DOZZER).
+    private void ponerAutorizaDeSede(Map<String, Object> d, Sede sede) {
+        List<String> nombres = sede == null ? null : AUTORIZA_POR_SEDE.get(sinAcentos(sede.getNombreSede()));
+        if (nombres == null || nombres.isEmpty()) return;
+        List<Persona> personas = personaRepository.findByEstatusTrue();
+        List<Map<String, Object>> opciones = new ArrayList<>();
+        for (String n : nombres) {
+            String cargo = VALIDO_NOMBRE.equals(n) ? VALIDO_CARGO : personas.stream()
+                    .filter(p -> mismaPersona(n, p.getNombreCompleto()))
+                    .map(p -> p.getPuesto() != null ? texto(p.getPuesto().getNombrePuesto()) : "")
+                    .findFirst().orElse("");
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("nombre", n);
+            o.put("cargo", cargo);
+            opciones.add(o);
+        }
+        // Si ya está una de las opciones (p. ej. la eligieron en Firmas), se respeta
+        Object actual = d.get("autorizo");
+        Map<String, Object> elegida = opciones.stream()
+                .filter(o -> o.get("nombre").equals(actual)).findFirst().orElse(opciones.get(0));
+        d.put("autorizo", elegida.get("nombre"));
+        d.put("autorizoCargo", elegida.get("cargo"));
+        if (opciones.size() > 1) d.put("autorizoOpciones", opciones); else d.remove("autorizoOpciones");
+    }
+
+    private static boolean tieneAutorizaDeSede(Sede sede) {
+        return sede != null && AUTORIZA_POR_SEDE.containsKey(sinAcentos(sede.getNombreSede()));
+    }
+
+    // Mismo nombre sin importar acentos, mayúsculas ni una letra doble (Vanessa / Vanesa)
+    private static boolean mismaPersona(String a, String b) {
+        return b != null && sinAcentos(a).replaceAll("(.)\\1", "$1").equals(sinAcentos(b).replaceAll("(.)\\1", "$1"));
+    }
+
+    private static String sinAcentos(String s) {
+        if (s == null) return "";
+        return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}", "")
+                .trim().replaceAll("\\s+", " ").toUpperCase(Locale.ROOT);
     }
 
     private static String cargo(Usuario u) {
