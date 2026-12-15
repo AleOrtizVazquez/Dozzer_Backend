@@ -16,7 +16,7 @@
                SET datos = datos || '{"solicito": "", "solicitoCargo": "", "autorizo": "", "autorizoCargo": ""}'::jsonb
              WHERE tipo IN ('ALTA', 'BAJA')
                AND id_solicitud IS NULL
-               AND NOT (datos ? 'idSolicitud')
+               AND NOT jsonb_exists(datos, 'idSolicitud')
                AND NOT jsonb_path_exists(datos, '$.filas[*].idSolicitud')
                AND COALESCE(datos -> 'firmas', '{}'::jsonb) = '{}'::jsonb
         </sql>
