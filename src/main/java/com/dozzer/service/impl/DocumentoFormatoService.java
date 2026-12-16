@@ -35,8 +35,8 @@ public class DocumentoFormatoService {
             "ESTADO DE MEXICO", List.of("Ana Karen Martínez Huerta"),
             "GUADALAJARA", List.of("Yajaira Areni Barba Salinas"),
             "QUERETARO", List.of("Vanessa Pérez Poot", "Berenice Pájaro Morales"),
-            "CELAYA", List.of(VALIDO_NOMBRE),
-            "RIBERA", List.of(VALIDO_NOMBRE),
+            "CELAYA", List.of("Carla Daniela Castro Pulquero"),
+            "RIBERA", List.of("Ximena Cornejo Rivera"),
             "SECRETARIA GTO", List.of(VALIDO_NOMBRE));
 
     @Autowired private DocumentoRepository documentoRepository;
