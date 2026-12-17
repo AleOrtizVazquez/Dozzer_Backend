@@ -16,6 +16,16 @@ import java.util.List;
 @EnableMethodSecurity
 public class SecurityConfig {
 
+ // Tiene el rol SOLO_VEHICULOS y no es administrador
+ static boolean soloVehiculos(org.springframework.security.core.Authentication a) {
+  boolean solo = false, admin = false;
+  for (var g : a.getAuthorities()) {
+   if ("ROLE_SOLO_VEHICULOS".equals(g.getAuthority())) solo = true;
+   if ("ROLE_ADMIN".equals(g.getAuthority())) admin = true;
+  }
+  return solo && !admin;
+ }
+
  @Bean
  public PasswordEncoder passwordEncoder() {
   return new BCryptPasswordEncoder();
@@ -41,6 +51,12 @@ public class SecurityConfig {
           .sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
           .authorizeHttpRequests(a->a
                   .requestMatchers("/api/auth/login", "/api/auth/recuperar-password", "/api/salud", "/api/publico/**").permitAll()
+                  // Usuarios "solo vehículos": no consultan nada de Bienes (un administrador sí)
+                  .requestMatchers("/api/bienes/**", "/api/actualizacion/**", "/api/calibraciones/**", "/api/documentos/**",
+                          "/api/etiquetas/**", "/api/levantamientos/**", "/api/requisiciones/**", "/api/solicitudes-bienes/**",
+                          "/api/resguardos/**")
+                  .access((auth, ctx) -> new org.springframework.security.authorization.AuthorizationDecision(
+                          auth.get() != null && auth.get().isAuthenticated() && !soloVehiculos(auth.get())))
                   .anyRequest().authenticated()
           )
           .addFilterBefore(jwt,UsernamePasswordAuthenticationFilter.class);
