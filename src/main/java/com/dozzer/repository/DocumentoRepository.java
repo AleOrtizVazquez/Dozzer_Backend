@@ -29,6 +29,8 @@ public interface DocumentoRepository extends JpaRepository<Documento, Long> {
 
     List<Documento> findByTipoOrderByIdDocumentoDesc(String tipo);
 
+    List<Documento> findByTipoAndEstado(String tipo, String estado);
+
     long countByTipo(String tipo);
 
     boolean existsByFolio(String folio);

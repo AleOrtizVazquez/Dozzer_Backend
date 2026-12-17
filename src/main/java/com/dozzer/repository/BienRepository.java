@@ -19,6 +19,12 @@ public interface BienRepository extends JpaRepository<Bien, Long> {
     })
     List<Bien> findByActivoTrueOrderByIdBienDesc();
 
+    // Bienes activos a cargo de una persona (usuario directo), para su resguardo individual
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {
+            "marca", "ubicacion", "ubicacion.sede", "usuarioDirecto"
+    })
+    List<Bien> findByActivoTrueAndUsuarioDirecto_IdPersona(Long idPersona);
+
     // Consultar un bien activo por ID
     Optional<Bien> findByIdBienAndActivoTrue(Long idBien);
 

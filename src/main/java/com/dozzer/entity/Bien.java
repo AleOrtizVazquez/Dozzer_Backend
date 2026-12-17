@@ -15,7 +15,12 @@ import java.time.LocalDateTime;
 @AllArgsConstructor
 @Entity
 @Table(name = "bienes")
+@EntityListeners(com.dozzer.service.impl.ResguardoBienListener.class)
 public class Bien {
+
+    // Usuario directo con el que se leyó de la base: al cambiar, se actualiza el resguardo de ambos
+    @Transient
+    private Long personaCargada;
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

@@ -589,7 +589,10 @@ public class DocumentoFormatoService {
             r.put("totalBienes", d.get("totalBienes"));
             r.put("levantamiento", d.get("levantamiento"));
             r.put("clave", nombre);
-            r.put("descripcion", d.get("totalBienes") + " bienes · " + d.get("levantamiento"));
+            // Los de la pestaña Resguardo individual no vienen de un levantamiento
+            r.put("descripcion", d.get("totalBienes") + " bienes · " + (d.get("levantamiento") != null ? d.get("levantamiento")
+                    : d.get("firma") != null ? "Firmado" : "Pendiente de firma"));
+            r.put("firmado", d.get("firma") != null);
             return r;
         }
         Object filas = d.get("filas");
