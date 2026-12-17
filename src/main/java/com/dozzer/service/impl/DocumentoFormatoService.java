@@ -359,7 +359,7 @@ public class DocumentoFormatoService {
         doc.setIdUsuarioAutorizo(usuario != null ? usuario.getIdUsuario() : null);
         doc.setDatos(datos);
         documentoRepository.saveAndFlush(doc);
-        String prefijo = "ACTA_INICIO".equals(tipo) ? "AI" : "ACTA_CIERRE".equals(tipo) ? "AC" : "R";
+        String prefijo = "ACTA_INICIO".equals(tipo) ? "AI" : "ACTA_CIERRE".equals(tipo) ? "AC" : "RESGUARDO_VEHICULAR".equals(tipo) ? "RV" : "R";
         String folio = prefijo + "-" + String.valueOf(anio).substring(2) + "-" + String.format("%04d", doc.getIdDocumento());
         doc.setFolio(folio);
         Map<String, Object> conFolio = new LinkedHashMap<>(datos);
@@ -438,6 +438,7 @@ public class DocumentoFormatoService {
         r.put("BAJA", docs.stream().filter(d -> "BAJA".equals(d.getTipo())).count());
         r.put("ACTAS", docs.stream().filter(d -> d.getTipo() != null && d.getTipo().startsWith("ACTA")).count());
         r.put("RESGUARDO", docs.stream().filter(d -> "RESGUARDO".equals(d.getTipo())).count());
+        r.put("RESGUARDO_VEHICULAR", docs.stream().filter(d -> "RESGUARDO_VEHICULAR".equals(d.getTipo())).count());
         r.put("TRANSFERENCIA", docs.stream().filter(d -> "TRANSFERENCIA".equals(d.getTipo())).count());
         r.put("REQUISICION", docs.stream().filter(d -> RequisicionService.TIPO.equals(d.getTipo())
                 && requisicionAutorizada(d)).count());
@@ -582,7 +583,7 @@ public class DocumentoFormatoService {
             r.put("descripcion", desc);
             return r;
         }
-        if ("RESGUARDO".equals(doc.getTipo())) {
+        if ("RESGUARDO".equals(doc.getTipo()) || "RESGUARDO_VEHICULAR".equals(doc.getTipo())) {
             Object p = d.get("persona");
             String nombre = p instanceof Map<?, ?> pm && pm.get("nombre") != null ? String.valueOf(pm.get("nombre")) : "";
             r.put("persona", nombre);
@@ -590,7 +591,7 @@ public class DocumentoFormatoService {
             r.put("levantamiento", d.get("levantamiento"));
             r.put("clave", nombre);
             // Los de la pestaña Resguardo individual no vienen de un levantamiento
-            r.put("descripcion", d.get("totalBienes") + " bienes · " + (d.get("levantamiento") != null ? d.get("levantamiento")
+            r.put("descripcion", d.get("totalBienes") + ("RESGUARDO_VEHICULAR".equals(doc.getTipo()) ? " vehículos · " : " bienes · ") + (d.get("levantamiento") != null ? d.get("levantamiento")
                     : d.get("firma") != null ? "Firmado" : "Pendiente de firma"));
             r.put("firmado", d.get("firma") != null);
             return r;
