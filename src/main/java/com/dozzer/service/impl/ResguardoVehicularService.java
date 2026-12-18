@@ -177,7 +177,7 @@ public class ResguardoVehicularService {
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("tipo", TIPO);
         d.put("folio", "");
-        d.put("titulo", "Resguardo vehicular · " + texto(p.getNombreCompleto()));
+        d.put("titulo", "RESGUARDO VEHICULAR DOZZER · " + texto(p.getNombreCompleto()));
         d.put("sede", sede);
         d.put("fecha", LocalDateTime.now().format(DMY));
         Map<String, Object> persona = new LinkedHashMap<>();
