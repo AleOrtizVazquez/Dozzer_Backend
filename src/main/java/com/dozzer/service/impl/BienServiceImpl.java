@@ -413,7 +413,7 @@ public class BienServiceImpl implements BienService {
         r.put("idBien", idBien);
         if (!Boolean.TRUE.equals(bien.getActivo())) return r;   // ya estaba de baja (se reintentó desde el celular)
         String motivo = recortar(obtenerTexto(datos, "motivo"), 500);
-        bien.setActivo(false);
+        marcarBaja(bien);
         bienRepository.saveAndFlush(bien);
         movimientoBienService.registrarNota(bien, "BAJA", "Baja durante la actualización del inventario" + (motivo != null ? ": " + motivo : ""), usuario);
         return r;
@@ -453,7 +453,7 @@ public class BienServiceImpl implements BienService {
             if (lt != null) datosBaja.put("lote", lt);
             return registrarSolicitud("BAJA", bien, datosBaja, usuario, idSede);
         }
-        bien.setActivo(false);
+        marcarBaja(bien);
         bienRepository.save(bien);
         // Formato de baja registrado automáticamente
         Documento doc = documentoFormatoService.registrar("BAJA", bien, null, usuario, usuario,
@@ -727,7 +727,7 @@ public class BienServiceImpl implements BienService {
             return convertirAMap(guardado);
         }
         if ("BAJA".equals(operacion)) {
-            existente.setActivo(false);
+            marcarBaja(existente);
             bienRepository.save(existente);
             return Map.of("success", true, "idBien", existente.getIdBien());
         }
@@ -784,6 +784,17 @@ public class BienServiceImpl implements BienService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,"No se encontró el bien solicitado"));
     }
 
+    // Un bien dado de baja sale de la lista y su estatus queda como BAJA (los dos datos siempre van juntos)
+    private void marcarBaja(Bien bien) {
+        bien.setActivo(false);
+        bien.setEstatusInventario("BAJA");
+    }
+
+    private void quitarBaja(Bien bien) {
+        bien.setActivo(true);
+        bien.setEstatusInventario("ACTIVO");
+    }
+
     // Deshace en el inventario lo que aplicó una solicitud aprobada
     public void revertirSolicitudAprobada(SolicitudBien solicitud) {
         String operacion = solicitud.getTipoOperacion();
@@ -837,7 +848,7 @@ public class BienServiceImpl implements BienService {
             return;
         }
         if ("BAJA".equals(operacion)) {
-            existente.setActivo(true);
+            quitarBaja(existente);
             bienRepository.save(existente);
             return;
         }
